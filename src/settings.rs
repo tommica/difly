@@ -7,10 +7,21 @@ use std::{
     path::{Path, PathBuf},
 };
 
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, Default, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentBackendKind {
+    #[default]
+    Cli,
+    Acp,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AgentSettings {
-    /// External agent command, e.g. `["claude", "-p"]` or `["opencode", "run"]`.
+    /// Whether prompts go to a plain CLI (`cli`) or an ACP stdio agent (`acp`).
+    pub backend: AgentBackendKind,
+    /// External agent command, e.g. `["claude", "-p"]`, `["opencode", "run"]`, or
+    /// `["opencode", "acp"]` when `backend` is `acp`.
     pub command: Vec<String>,
     pub prompt_via: PromptDelivery,
     pub extra_env: BTreeMap<String, String>,
@@ -27,6 +38,7 @@ pub enum PromptDelivery {
 impl Default for AgentSettings {
     fn default() -> Self {
         Self {
+            backend: AgentBackendKind::Cli,
             command: vec![],
             prompt_via: PromptDelivery::Stdin,
             extra_env: BTreeMap::new(),
@@ -144,5 +156,15 @@ mod tests {
         );
         let legacy: Settings = serde_json::from_str(r#"{"dark":false,"soft_wrap":true}"#).unwrap();
         assert!(legacy.agent.command.is_empty());
+        assert_eq!(legacy.agent.backend, AgentBackendKind::Cli);
+    }
+
+    #[test]
+    fn agent_acp_backend_round_trip() {
+        let settings: Settings =
+            serde_json::from_str(r#"{"agent":{"backend":"acp","command":["opencode","acp"]}}"#)
+                .unwrap();
+        assert_eq!(settings.agent.backend, AgentBackendKind::Acp);
+        assert_eq!(settings.agent.command, ["opencode", "acp"]);
     }
 }

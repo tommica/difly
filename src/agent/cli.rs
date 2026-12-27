@@ -189,6 +189,7 @@ impl AgentRunHandle {
         Self {
             cancel: self.cancel.clone(),
             child: self.child.clone(),
+            before_kill: self.before_kill.clone(),
         }
     }
 }
@@ -211,6 +212,7 @@ mod tests {
 
     #[test]
     fn streams_stdout_stderr_and_cancels_cleanly() {
+        let _lock = crate::agent::test_sync::subprocess_test_lock();
         let dir = tempfile::tempdir().unwrap();
         let script = dir.path().join("mock_agent.sh");
         let mut file = fs::File::create(&script).unwrap();

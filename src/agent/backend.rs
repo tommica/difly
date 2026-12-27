@@ -1,6 +1,12 @@
-//! Shared agent backend contract (CLI today, ACP in a follow-up PR).
+//! Shared agent backend contract for CLI and ACP runners.
 use crate::agent::context::ContextScope;
-use std::{path::PathBuf, sync::mpsc::Receiver};
+use std::{
+    path::PathBuf,
+    sync::{Arc, Mutex, mpsc::Receiver},
+};
+
+type CancelHook = Box<dyn Fn() + Send + Sync>;
+type CancelHookSlot = Arc<Mutex<Option<CancelHook>>>;
 
 #[derive(Clone, Debug)]
 pub enum AgentEvent {
@@ -27,6 +33,7 @@ pub trait AgentBackend: Send + Sync {
 pub struct AgentRunHandle {
     pub(crate) cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
     pub(crate) child: std::sync::Arc<std::sync::Mutex<Option<std::process::Child>>>,
+    pub(crate) before_kill: CancelHookSlot,
 }
 
 impl AgentRunHandle {
@@ -34,11 +41,23 @@ impl AgentRunHandle {
         Self {
             cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
             child: std::sync::Arc::new(std::sync::Mutex::new(Some(child))),
+            before_kill: Arc::new(Mutex::new(None)),
+        }
+    }
+
+    pub(crate) fn on_before_kill(&self, hook: impl Fn() + Send + Sync + 'static) {
+        if let Ok(mut guard) = self.before_kill.lock() {
+            *guard = Some(Box::new(hook));
         }
     }
 
     pub fn cancel(&self) {
         self.cancel.store(true, std::sync::atomic::Ordering::SeqCst);
+        if let Ok(mut guard) = self.before_kill.lock()
+            && let Some(hook) = guard.take()
+        {
+            hook();
+        }
         if let Ok(mut guard) = self.child.lock()
             && let Some(mut child) = guard.take()
         {
