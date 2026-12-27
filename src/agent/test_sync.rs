@@ -1,4 +1,5 @@
 //! Serializes subprocess-based agent tests that race when run in parallel.
+use crate::agent::program::program_available;
 use std::path::Path;
 
 #[cfg(test)]
@@ -28,18 +29,4 @@ pub(crate) fn mock_interpreter_command(script: &Path) -> Vec<String> {
         }
     }
     panic!("no Python interpreter found for agent mock tests");
-}
-
-#[cfg(test)]
-fn program_available(program: &str) -> bool {
-    if program.contains('/') || program.contains('\\') {
-        return Path::new(program).is_file();
-    }
-    let Some(path) = std::env::var_os("PATH") else {
-        return false;
-    };
-    std::env::split_paths(&path).any(|dir| {
-        let candidate = dir.join(program);
-        candidate.is_file() || candidate.with_extension("exe").is_file()
-    })
 }

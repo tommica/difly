@@ -333,6 +333,8 @@ mod tests {
         git(&["init", "-q"]);
         git(&["config", "user.name", "Test"]);
         git(&["config", "user.email", "test@example.com"]);
+        git(&["config", "core.autocrlf", "false"]);
+        git(&["config", "core.eol", "lf"]);
         fs::write(dir.path().join("code.rs"), "one\nkeep\nthree\n").unwrap();
         git(&["add", "."]);
         git(&[

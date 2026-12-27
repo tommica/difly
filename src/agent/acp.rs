@@ -49,7 +49,7 @@ impl AcpBackend {
                 .settings
                 .command
                 .first()
-                .is_some_and(|p| program_available(p))
+                .is_some_and(|p| crate::agent::program::program_available(p))
     }
 }
 
@@ -61,7 +61,7 @@ impl AgentBackend for AcpBackend {
             );
         }
         let program = self.settings.command[0].clone();
-        if !program_available(&program) {
+        if !crate::agent::program::program_available(&program) {
             return Err(format!(
                 "ACP agent command `{}` was not found on PATH. Check your `agent.command` settings.",
                 program
@@ -495,16 +495,6 @@ fn content_block_text(block: &Value) -> Option<String> {
                     acc
                 })
         })
-}
-
-fn program_available(program: &str) -> bool {
-    if program.contains('/') {
-        return Path::new(program).is_file();
-    }
-    let Some(path) = std::env::var_os("PATH") else {
-        return false;
-    };
-    std::env::split_paths(&path).any(|dir| dir.join(program).is_file())
 }
 
 #[cfg(test)]
