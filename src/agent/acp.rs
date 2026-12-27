@@ -721,18 +721,28 @@ while True:
             conflict_mode: false,
         };
         let (rx, handle) = backend.run(request).unwrap();
-        thread::sleep(Duration::from_millis(200));
-        handle.cancel();
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let warmup = Instant::now() + Duration::from_secs(10);
         let mut saw_delta = false;
-        while Instant::now() < deadline {
+        while Instant::now() < warmup {
             match rx.recv_timeout(Duration::from_millis(100)) {
-                Ok(AgentEvent::TextDelta(_)) => saw_delta = true,
+                Ok(AgentEvent::TextDelta(_)) => {
+                    saw_delta = true;
+                    break;
+                }
+                Ok(AgentEvent::Finished) | Err(RecvTimeoutError::Disconnected) => break,
+                Ok(_) => {}
+                Err(RecvTimeoutError::Timeout) => {}
+            }
+        }
+        assert!(saw_delta, "expected streaming chunks before cancel");
+        handle.cancel();
+        let drain_until = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < drain_until {
+            match rx.recv_timeout(Duration::from_millis(50)) {
                 Ok(AgentEvent::Finished) | Err(RecvTimeoutError::Disconnected) => break,
                 Ok(_) => {}
                 Err(RecvTimeoutError::Timeout) => break,
             }
         }
-        assert!(saw_delta, "expected streaming chunks before cancel");
     }
 }
