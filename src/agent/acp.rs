@@ -678,7 +678,7 @@ while True:
         let agent = dir.path().join("mock_acp.py");
         write_mock_agent(&agent);
         let backend = AcpBackend::new(AgentSettings {
-            command: vec!["python3".into(), agent.to_string_lossy().into_owned()],
+            command: crate::agent::test_sync::mock_interpreter_command(&agent),
             ..AgentSettings::default()
         });
         let request = AgentRequest {
@@ -720,7 +720,7 @@ while True:
         let agent = dir.path().join("mock_acp_slow.py");
         write_slow_mock_agent(&agent);
         let backend = AcpBackend::new(AgentSettings {
-            command: vec!["python3".into(), agent.to_string_lossy().into_owned()],
+            command: crate::agent::test_sync::mock_interpreter_command(&agent),
             ..AgentSettings::default()
         });
         let request = AgentRequest {

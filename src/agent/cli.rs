@@ -214,25 +214,19 @@ mod tests {
     fn streams_stdout_stderr_and_cancels_cleanly() {
         let _lock = crate::agent::test_sync::subprocess_test_lock();
         let dir = tempfile::tempdir().unwrap();
-        let script = dir.path().join("mock_agent.sh");
+        let script = dir.path().join("mock_agent.py");
         let mut file = fs::File::create(&script).unwrap();
         writeln!(
             file,
-            "#!/bin/sh\n\
-             cat\n\
-             echo line1\n\
-             echo line2 >&2\n\
-             while read line; do :; done\n"
+            "import sys\n\
+             sys.stdin.read()\n\
+             print('line1')\n\
+             print('line2', file=sys.stderr)\n"
         )
         .unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
-        }
         drop(file);
         let backend = CliBackend::new(AgentSettings {
-            command: vec!["sh".into(), script.to_string_lossy().into_owned()],
+            command: crate::agent::test_sync::mock_interpreter_command(&script),
             ..AgentSettings::default()
         });
         let request = AgentRequest {
