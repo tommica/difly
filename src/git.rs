@@ -166,6 +166,22 @@ impl Repo {
             .map(|v| String::from_utf8_lossy(&v).trim_end().into())
             .unwrap_or_default()
     }
+    pub fn merge_commits(&self) -> Result<Vec<CommitInfo>> {
+        if !self.merge() {
+            return Ok(vec![]);
+        }
+        let data = self.git(&["log", "--merge", "-20", "--format=%H%x00%B%x00"])?;
+        let fields: Vec<_> = data.split(|&b| b == 0).collect();
+        Ok(fields
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|parts| CommitInfo {
+                oid: String::from_utf8_lossy(parts[0]).trim().into(),
+                message: String::from_utf8_lossy(parts[1]).trim_end().into(),
+            })
+            .collect())
+    }
     pub fn recent_commits(&self) -> Result<Vec<CommitInfo>> {
         if self.head().is_none() {
             return Ok(vec![]);

@@ -1,4 +1,5 @@
 use super::*;
+use gpui_kit::component::resizable::{h_resizable, resizable_panel, v_resizable};
 use presentation::{CODE_SIZE, ROW_HEIGHT, backgrounds, clip_band, vertical_range};
 
 #[derive(Clone, Copy)]
@@ -496,6 +497,18 @@ impl Render for DiffApp {
                     .on_click(cx.listener(|this, _, window, cx| this.refresh(window, cx))),
             )
             .child(
+                Button::new("agent-toggle")
+                    .label(if self.agent_open {
+                        "Agent ▾"
+                    } else {
+                        "Agent"
+                    })
+                    .xsmall()
+                    .ghost()
+                    .tooltip("Read-only diff agent · Ctrl+Shift+A")
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_agent(cx))),
+            )
+            .child(
                 Button::new("theme")
                     .label(if self.dark {
                         "Light theme"
@@ -660,7 +673,7 @@ impl Render for DiffApp {
         } else {
             panes.into_any_element()
         };
-        let content = div()
+        let diff_column = div()
             .size_full()
             .flex()
             .flex_col()
@@ -668,6 +681,19 @@ impl Render for DiffApp {
             .child(self.toolbar(palette, cx))
             .child(self.conflict_bar(cx))
             .child(div().flex_1().min_h_0().child(display));
+        let main_column = if self.agent_open {
+            v_resizable("agent-drawer")
+                .child(resizable_panel().child(diff_column))
+                .child(
+                    resizable_panel()
+                        .size(px(260.))
+                        .child(self.agent_drawer(palette, cx)),
+                )
+                .into_any_element()
+        } else {
+            diff_column.into_any_element()
+        };
+        let content = div().size_full().flex().flex_col().child(main_column);
         let workspace = h_resizable("workspace")
             .child(resizable_panel().size(px(260.)).child(sidebar))
             .child(resizable_panel().child(content));
@@ -726,6 +752,7 @@ impl Render for DiffApp {
             .on_action(
                 cx.listener(|this, _: &PreviousHunk, window, cx| this.jump(true, window, cx)),
             )
+            .on_action(cx.listener(|this, _: &ToggleAgent, _, cx| this.toggle_agent(cx)))
             .child(header)
             .child(div().flex_1().min_h_0().child(workspace))
             .child(statusbar)
