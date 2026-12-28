@@ -948,6 +948,16 @@ impl Repo {
         self.git(&["read-tree", "HEAD"]).context("Commit succeeded, but staging could not be normalized. Run git reset --mixed HEAD to finish")?;
         Ok(String::from_utf8_lossy(&output).trim().into())
     }
+
+    /// All tracked paths in the repository (git ls-files).
+    pub fn list_tracked_files(&self) -> Result<Vec<PathBuf>> {
+        let out = self.git(&["ls-files", "-z"])?;
+        Ok(out
+            .split(|&b| b == 0)
+            .filter(|e| !e.is_empty())
+            .map(bytes_path)
+            .collect())
+    }
 }
 
 #[cfg(unix)]

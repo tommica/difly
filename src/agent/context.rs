@@ -36,6 +36,7 @@ pub fn build_context(
     session: &mut Session,
     scope: ContextScope,
     hunk_index: Option<usize>,
+    blast: Option<&crate::blast_radius::BlastRadiusReport>,
 ) -> Result<String> {
     let conflict = conflict_mode(session);
     let mut out = String::new();
@@ -49,6 +50,9 @@ pub fn build_context(
         ContextScope::Hunk => append_hunk(session, hunk_index, &mut out)?,
         ContextScope::File => append_active_file(session, &mut out)?,
         ContextScope::WholeDiff => append_whole_diff(session, &mut out)?,
+    }
+    if let Some(report) = blast {
+        let _ = crate::blast_radius::append_blast_context(&mut out, report);
     }
     Ok(out)
 }
@@ -289,7 +293,7 @@ mod tests {
         let mut session = Session::open(dir.path()).unwrap();
         session.activate(0).unwrap();
         session.files[0].hunks[0].selected = false;
-        let ctx = build_context(&mut session, ContextScope::Hunk, Some(0)).unwrap();
+        let ctx = build_context(&mut session, ContextScope::Hunk, Some(0), None).unwrap();
         assert!(ctx.contains("read-only"));
         assert!(ctx.contains("excluded"));
         assert!(ctx.contains("two"));
@@ -312,9 +316,39 @@ mod tests {
         std::fs::write(dir.path().join("a.txt"), "a2\n").unwrap();
         std::fs::write(dir.path().join("b.txt"), "b2\n").unwrap();
         let mut session = Session::open(dir.path()).unwrap();
-        let ctx = build_context(&mut session, ContextScope::WholeDiff, None).unwrap();
+        let ctx = build_context(&mut session, ContextScope::WholeDiff, None, None).unwrap();
         assert!(ctx.contains("a.txt"));
         assert!(ctx.contains("b.txt"));
+    }
+
+    #[test]
+    fn blast_radius_context_is_appended() {
+        use crate::blast_radius::{BlastRadiusReport, CallerRef};
+        let dir = tempfile::tempdir().unwrap();
+        init_repo(dir.path());
+        std::fs::write(dir.path().join("a.txt"), "one\n").unwrap();
+        Command::new("git")
+            .args(["-C", dir.path().to_str().unwrap(), "add", "a.txt"])
+            .output()
+            .unwrap();
+        Command::new("git")
+            .args(["-C", dir.path().to_str().unwrap(), "commit", "-m", "init"])
+            .output()
+            .unwrap();
+        std::fs::write(dir.path().join("a.txt"), "one\ntwo\n").unwrap();
+        let mut session = Session::open(dir.path()).unwrap();
+        let mut report = BlastRadiusReport::default();
+        report.callers.push(CallerRef {
+            path: "src/x.rs".into(),
+            line: 9,
+            symbol: "fn".into(),
+            preview: "fn()".into(),
+        });
+        report.caller_count_total = 1;
+        let ctx =
+            build_context(&mut session, ContextScope::WholeDiff, None, Some(&report)).unwrap();
+        assert!(ctx.contains("Local static blast radius"));
+        assert!(ctx.contains("src/x.rs:9"));
     }
 
     #[test]
@@ -362,7 +396,7 @@ mod tests {
         let mut session = Session::open(dir.path()).unwrap();
         assert!(conflict_mode(&session));
         session.activate(0).unwrap();
-        let ctx = build_context(&mut session, ContextScope::File, None).unwrap();
+        let ctx = build_context(&mut session, ContextScope::File, None, None).unwrap();
         assert!(ctx.contains("merge conflict"));
         assert!(ctx.contains("MERGE_HEAD"));
     }
