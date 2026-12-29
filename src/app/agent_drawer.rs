@@ -1,7 +1,7 @@
-//! Read-only diff agent bottom drawer (CLI backend).
+//! Read-only diff agent bottom drawer (CLI or ACP backend).
 use super::*;
 use difly::agent::{
-    AgentBackend, AgentEvent, AgentRequest, CliBackend, ContextScope, build_context, conflict_mode,
+    ActiveAgentBackend, AgentEvent, AgentRequest, ContextScope, build_context, conflict_mode,
     parse_refs,
 };
 use gpui_kit::component::input::Input;
@@ -22,9 +22,8 @@ impl DiffApp {
     }
 
     pub(super) fn agent_backend_label(&self) -> SharedString {
-        CliBackend::new(self.settings.agent.clone())
-            .command_label()
-            .into()
+        let backend = ActiveAgentBackend::new(&self.settings.agent);
+        format!("{} · {}", backend.kind_label(), backend.command_label()).into()
     }
 
     fn agent_conflict(&self) -> bool {
@@ -87,7 +86,7 @@ you see. No generic praise; cite file:line evidence.",
     }
 
     fn start_agent_turn(&mut self, prompt: String, window: &mut Window, cx: &mut Context<Self>) {
-        let backend = CliBackend::new(self.settings.agent.clone());
+        let backend = ActiveAgentBackend::new(&self.settings.agent);
         if !backend.is_configured() {
             self.agent_inline_help();
             cx.notify();
@@ -184,7 +183,8 @@ you see. No generic praise; cite file:line evidence.",
     fn agent_inline_help(&mut self) {
         let path = self.settings_path.display();
         self.agent_status = format!(
-            "Configure an `agent` CLI in {path} (example: command = [\"claude\", \"-p\"]). \
+            "Configure an `agent` section in {path} (CLI example: backend = \"cli\", \
+command = [\"claude\", \"-p\"]; ACP example: backend = \"acp\", command = [\"opencode\", \"acp\"]). \
 The drawer stays read-only — no file edits."
         )
         .into();
@@ -303,7 +303,7 @@ The drawer stays read-only — no file edits."
                             .border_1()
                             .border_color(palette.border)
                             .text_color(palette.muted)
-                            .child(format!("CLI · {backend_label}")),
+                            .child(backend_label.clone()),
                     )
                     .child(
                         Button::new("hide-agent")

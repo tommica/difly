@@ -188,6 +188,7 @@ impl AgentRunHandle {
         Self {
             cancel: self.cancel.clone(),
             child: self.child.clone(),
+            before_kill: self.before_kill.clone(),
         }
     }
 }
