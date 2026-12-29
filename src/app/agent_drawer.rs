@@ -1,5 +1,48 @@
 //! Read-only diff agent bottom drawer (CLI or ACP backend).
 use super::*;
+#[cfg(feature = "ui-tests")]
+use std::collections::HashMap;
+
+pub(crate) fn track_probe<F>(probe_view: Entity<DiffApp>, write: F) -> impl IntoElement
+where
+    F: Fn(&mut DiffApp, Bounds<Pixels>) + Clone + 'static,
+{
+    #[cfg(feature = "ui-tests")]
+    {
+        canvas(
+            move |bounds, window, cx| {
+                let write = write.clone();
+                let probe_view = probe_view.clone();
+                window.defer(cx, move |_, cx| {
+                    probe_view.update(cx, |this, cx| {
+                        write(this, bounds);
+                        cx.notify();
+                    });
+                });
+            },
+            |_, _, _, _| (),
+        )
+        .absolute()
+        .size_full()
+        .top_0()
+        .left_0()
+    }
+    #[cfg(not(feature = "ui-tests"))]
+    {
+        let _ = (probe_view, write);
+        div()
+    }
+}
+
+#[derive(Default)]
+pub(super) struct AgentUiProbe {
+    pub scroll: Option<Bounds<Pixels>>,
+    pub markdown: HashMap<u32, Bounds<Pixels>>,
+    pub ref_chips: HashMap<u32, Bounds<Pixels>>,
+    pub prompt: Option<Bounds<Pixels>>,
+    pub send: Option<Bounds<Pixels>>,
+    pub tree_files: HashMap<String, Bounds<Pixels>>,
+}
 use difly::agent::{
     ActiveAgentBackend, AgentEvent, AgentRequest, ContextScope, DIFLY_REF_SCHEME, build_context,
     conflict_mode, linkify_file_refs, parse_refs,
@@ -142,7 +185,7 @@ you see. No generic praise; cite file:line evidence.",
             refs: vec![],
         });
         self.agent_scroll_follow = false;
-        self.scroll_agent_to_turn_start(turn_index);
+        self.agent_scroll_turn_pending = Some(turn_index);
         cx.notify();
 
         cx.spawn_in(window, async move |this, cx| {
@@ -197,11 +240,7 @@ you see. No generic praise; cite file:line evidence.",
             self.agent_status = "Ready".into();
         }
         self.agent_scroll_follow = false;
-        self.scroll_agent_to_turn_start(self.agent_turns.len().saturating_sub(1));
-    }
-
-    fn scroll_agent_to_turn_start(&mut self, turn_index: usize) {
-        self.agent_reply_scroll.scroll_to_top_of_item(turn_index);
+        self.agent_scroll_turn_pending = Some(self.agent_turns.len().saturating_sub(1));
     }
 
     #[cfg(feature = "ui-tests")]
@@ -210,8 +249,12 @@ you see. No generic praise; cite file:line evidence.",
     }
 
     #[cfg(feature = "ui-tests")]
-    pub(super) fn agent_transcript_at_top(&self) -> bool {
-        self.agent_reply_scroll.offset().y >= px(-4.)
+    pub(super) fn agent_turn_top_aligned(&self, turn_index: usize, scroll_top: Pixels) -> bool {
+        let Some(turn_bounds) = self.agent_reply_scroll.bounds_for_item(turn_index) else {
+            return false;
+        };
+        let visible_top = turn_bounds.origin.y + self.agent_reply_scroll.offset().y;
+        (visible_top - scroll_top).abs() <= px(12.)
     }
 
     pub(super) fn agent_stop(&mut self, cx: &mut Context<Self>) {
@@ -416,8 +459,7 @@ The drawer stays read-only — no file edits."
             .child({
                 let mut col = div()
                     .id("agent-reply-scroll")
-                    .flex_1()
-                    .min_h_0()
+                    .size_full()
                     .overflow_y_scroll()
                     .track_scroll(&reply_scroll)
                     .on_scroll({
@@ -464,7 +506,7 @@ The drawer stays read-only — no file edits."
                                     .child("Agent"),
                             )
                             .child(agent_markdown_view(
-                                ("agent-reply", i as u32),
+                                i as u32,
                                 &turn.reply_view,
                                 palette,
                                 turn_view,
@@ -509,7 +551,19 @@ The drawer stays read-only — no file edits."
                         );
                     }
                 }
-                col
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .when(cfg!(feature = "ui-tests"), {
+                        let probe_view = view.clone();
+                        move |d| {
+                            d.child(track_probe(probe_view, |this, bounds| {
+                                this.agent_ui_probe.scroll = Some(bounds);
+                            }))
+                        }
+                    })
+                    .child(col)
             })
             .child(
                 div()
@@ -543,25 +597,52 @@ The drawer stays read-only — no file edits."
                     .p_3()
                     .border_t_1()
                     .border_color(palette.border)
-                    .child(
-                        Input::new(&self.agent_input)
-                            .w_full()
-                            .small()
-                            .disabled(running),
-                    )
+                    .child({
+                        let probe_view = view.clone();
+                        div()
+                            .relative()
+                            .id("agent-prompt")
+                            .flex_1()
+                            .when(cfg!(feature = "ui-tests"), {
+                                let probe_view = probe_view.clone();
+                                move |d| {
+                                    d.child(track_probe(probe_view, |this, bounds| {
+                                        this.agent_ui_probe.prompt = Some(bounds);
+                                    }))
+                                }
+                            })
+                            .child(
+                                Input::new(&self.agent_input)
+                                    .w_full()
+                                    .small()
+                                    .disabled(running),
+                            )
+                    })
                     .child(if running {
-                        Button::new("agent-stop")
-                            .label("Stop")
-                            .xsmall()
-                            .on_click(cx.listener(|this, _, _, cx| this.agent_stop(cx)))
+                        div().child(
+                            Button::new("agent-stop")
+                                .label("Stop")
+                                .xsmall()
+                                .on_click(cx.listener(|this, _, _, cx| this.agent_stop(cx))),
+                        )
                     } else {
-                        Button::new("agent-send")
-                            .label("Send")
-                            .xsmall()
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                let prompt = this.agent_input.read(cx).value().to_string();
-                                this.agent_send_prompt(prompt, window, cx);
-                            }))
+                        let probe_view = view.clone();
+                        div()
+                            .relative()
+                            .when(cfg!(feature = "ui-tests"), {
+                                let probe_view = probe_view.clone();
+                                move |d| {
+                                    d.child(track_probe(probe_view, |this, bounds| {
+                                        this.agent_ui_probe.send = Some(bounds);
+                                    }))
+                                }
+                            })
+                            .child(Button::new("agent-send").label("Send").xsmall().on_click(
+                                cx.listener(|this, _, window, cx| {
+                                    let prompt = this.agent_input.read(cx).value().to_string();
+                                    this.agent_send_prompt(prompt, window, cx);
+                                }),
+                            ))
                     }),
             )
     }
@@ -607,28 +688,45 @@ fn compact_agent_text_style(
 }
 
 fn agent_markdown_view(
-    _id: impl Into<ElementId>,
+    turn_index: u32,
     state: &Entity<TextViewState>,
     palette: super::view::Palette,
     view: Entity<DiffApp>,
     cx: &mut Context<DiffApp>,
 ) -> impl IntoElement {
     let style = compact_agent_text_style(cx, palette);
-    TextView::new(state)
-        .selectable(true)
-        .style(style)
-        .text_size(px(12.))
-        .image_source(|_| gpui::ImageSource::Custom(Arc::new(|_, _| None)))
-        .on_link_click({
-            let view = view.clone();
-            move |url, _, window, cx| {
-                if let Some((path, line)) = parse_difly_ref(url.as_ref()) {
-                    view.update(cx, |this, cx| {
-                        this.agent_jump_ref(&path, line, window, cx);
-                    });
-                }
+    let probe_view = view.clone();
+    div()
+        .relative()
+        .id(("agent-markdown", turn_index))
+        .when(cfg!(feature = "ui-tests"), {
+            let probe_view = probe_view.clone();
+            move |d| {
+                d.child(track_probe(probe_view, {
+                    let turn_index = turn_index;
+                    move |this, bounds| {
+                        this.agent_ui_probe.markdown.insert(turn_index, bounds);
+                    }
+                }))
             }
         })
+        .child(
+            TextView::new(state)
+                .selectable(true)
+                .style(style)
+                .text_size(px(12.))
+                .image_source(|_| gpui::ImageSource::Custom(Arc::new(|_, _| None)))
+                .on_link_click({
+                    let view = view.clone();
+                move |url, _, window, cx| {
+                    if let Some((path, line)) = parse_difly_ref(url.as_ref()) {
+                            view.update(cx, |this, cx| {
+                                this.agent_jump_ref(&path, line, window, cx);
+                            });
+                        }
+                    }
+                }),
+        )
 }
 
 fn parse_difly_ref(url: &str) -> Option<(PathBuf, Option<u32>)> {
@@ -711,16 +809,33 @@ fn ref_chips(
             let line = reference.line;
             let view = view.clone();
             let label = reference.label.clone();
-            Button::new(("agent-ref", i as u32))
-                .label(label)
-                .xsmall()
-                .ghost()
-                .border_1()
-                .border_color(palette.border)
-                .on_click(move |_, window, cx| {
-                    view.update(cx, |this, cx| {
-                        this.agent_jump_ref(&path, line, window, cx);
-                    });
+            let chip_index = i as u32;
+            let probe_view = view.clone();
+            div()
+                .relative()
+                .when(cfg!(feature = "ui-tests"), {
+                    let probe_view = probe_view.clone();
+                    move |d| {
+                        d.child(track_probe(probe_view, {
+                            let chip_index = chip_index;
+                            move |this, bounds| {
+                                this.agent_ui_probe.ref_chips.insert(chip_index, bounds);
+                            }
+                        }))
+                    }
                 })
+                .child(
+                    Button::new(("agent-ref", chip_index))
+                        .label(label)
+                        .xsmall()
+                        .ghost()
+                        .border_1()
+                        .border_color(palette.border)
+                        .on_click(move |_, window, cx| {
+                            view.update(cx, |this, cx| {
+                                this.agent_jump_ref(&path, line, window, cx);
+                            });
+                        }),
+                )
         }))
 }

@@ -112,6 +112,8 @@ impl DiffApp {
                 } else {
                     "›"
                 };
+                let file_id = entry.item().id.clone();
+                let probe_view = view.clone();
                 ListItem::new(index)
                     .h(px(29.))
                     .px_2()
@@ -119,12 +121,27 @@ impl DiffApp {
                     .rounded_sm()
                     .child(
                         div()
+                            .relative()
                             .flex()
                             .items_center()
                             .gap_1p5()
                             .w_full()
                             .min_w_0()
                             .text_size(px(13.))
+                            .when(cfg!(feature = "ui-tests") && !entry.is_folder(), {
+                                let file_id = file_id.clone();
+                                let probe_view = probe_view.clone();
+                                move |row| {
+                                    row.child(agent_drawer::track_probe(probe_view, {
+                                        let file_id = file_id.clone();
+                                        move |this, bounds| {
+                                            this.agent_ui_probe
+                                                .tree_files
+                                                .insert(file_id.to_string(), bounds);
+                                        }
+                                    }))
+                                }
+                            })
                             .child(div().w(px(10.)).text_color(palette.muted).child(arrow))
                             .child(
                                 gpui_kit::base::Checkbox::new(("include-file", index))

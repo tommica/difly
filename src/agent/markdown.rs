@@ -43,9 +43,7 @@ fn linkify_prose(segment: &str, session_paths: &[PathBuf]) -> String {
                 i += 1;
             }
             let inner = segment[inner_start..inner_end].trim();
-            if let Some(link) = unwrap_difly_link(inner) {
-                out.push_str(&link);
-            } else if let Some((path, line)) = match_ref_token(inner, session_paths) {
+            if let Some((path, line)) = match_ref_token(inner, session_paths) {
                 push_ref_link(&mut out, &path, line);
             } else {
                 out.push_str(&segment[start..i]);
@@ -84,33 +82,6 @@ fn push_ref_link(out: &mut String, path: &Path, line: Option<u32>) {
     out.push_str("](");
     out.push_str(&url);
     out.push(')');
-}
-
-fn unwrap_difly_link(inner: &str) -> Option<String> {
-    let inner = inner.trim();
-    if !inner.starts_with('[') {
-        return None;
-    }
-    let (label, url) = split_markdown_link(inner)?;
-    if !url.starts_with(DIFLY_REF_SCHEME) {
-        return None;
-    }
-    Some(format!("[{label}]({url})"))
-}
-
-fn split_markdown_link(token: &str) -> Option<(&str, &str)> {
-    let close_label = token.find("](")?;
-    let label = &token[1..close_label];
-    let url_start = close_label + 2;
-    let url_end = token[url_start..].find(')')? + url_start;
-    let url = &token[url_start..url_end];
-    if !token
-        .get(url_end + 1..)
-        .is_none_or(|tail| tail.trim().is_empty())
-    {
-        return None;
-    }
-    Some((label, url))
 }
 
 fn skip_existing_link(tail: &str) -> Option<usize> {
@@ -196,25 +167,6 @@ mod tests {
         assert!(md.contains("[foo/program.js:2](difly-ref:foo/program.js:2)"));
         assert!(md.contains("([foo/program.js:3](difly-ref:foo/program.js:3))"));
         assert!(md.contains("[foo/program.js:4](difly-ref:foo/program.js:4)"));
-    }
-
-    #[test]
-    fn unwrap_difly_link_accepts_plain_markdown() {
-        assert_eq!(
-            unwrap_difly_link("[foo/program.js:3](difly-ref:foo/program.js:3)").as_deref(),
-            Some("[foo/program.js:3](difly-ref:foo/program.js:3)")
-        );
-    }
-
-    #[test]
-    fn unwraps_difly_links_wrapped_in_backticks() {
-        let paths = vec![PathBuf::from("foo/program.js")];
-        let text = "Try ` [foo/program.js:3](difly-ref:foo/program.js:3) ` here.";
-        let md = linkify_file_refs(text, &paths);
-        assert_eq!(
-            md,
-            "Try [foo/program.js:3](difly-ref:foo/program.js:3) here."
-        );
     }
 
     #[test]

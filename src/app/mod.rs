@@ -1,5 +1,7 @@
 mod agent_drawer;
 #[cfg(feature = "ui-tests")]
+mod agent_drawer_harness;
+#[cfg(feature = "ui-tests")]
 mod agent_drawer_tests;
 mod blast_radius_ui;
 mod file_tree;
@@ -78,6 +80,8 @@ pub struct DiffApp {
     agent_run: Option<difly::agent::AgentRunHandle>,
     agent_reply_scroll: ScrollHandle,
     agent_scroll_follow: bool,
+    agent_scroll_turn_pending: Option<usize>,
+    agent_ui_probe: agent_drawer::AgentUiProbe,
     blast_radius: difly::blast_radius::BlastRadiusReport,
     blast_popover_open: bool,
 }
@@ -245,6 +249,8 @@ impl DiffApp {
             agent_run: None,
             agent_reply_scroll: ScrollHandle::new(),
             agent_scroll_follow: true,
+            agent_scroll_turn_pending: None,
+            agent_ui_probe: agent_drawer::AgentUiProbe::default(),
             blast_radius: difly::blast_radius::BlastRadiusReport::default(),
             blast_popover_open: false,
         };
@@ -313,6 +319,9 @@ impl DiffApp {
         cx.notify();
     }
     fn sync_scroll(&mut self, cx: &mut Context<Self>) {
+        if let Some(turn_index) = self.agent_scroll_turn_pending.take() {
+            self.agent_reply_scroll.scroll_to_top_of_item(turn_index);
+        }
         let editors = [self.old.clone(), self.working.clone()];
         let offsets = [
             editors[0].read(cx).scroll_offset(),
