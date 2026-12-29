@@ -1,0 +1,278 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: >-
+          Version without the v prefix (e.g. 0.1.4). Builds and uploads workflow
+          artifacts only; does not create a GitHub Release or update the tap.
+        required: true
+        type: string
+      dry_run:
+        description: >-
+          When true (default), skip GitHub Release and Homebrew tap. Tag pushes
+          always publish when HOMEBREW_TAP_TOKEN is set.
+        required: false
+        type: boolean
+        default: true
+
+env:
+  CARGO_TERM_COLOR: always
+  # Tag push uses the tag name; manual runs use v<input>.
+  RELEASE_TAG: >-
+    ${{ github.event_name == 'workflow_dispatch' && format('v{0}', inputs.version) || github.ref_name }}
+
+jobs:
+  build:
+    name: Build (${{ matrix.target }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: aarch64-apple-darwin
+            os: macos-latest
+            archive: tar.gz
+            binary: difly
+            smoke: true
+          # Cross-compile Intel macOS on Apple Silicon — macos-13 Intel runners are deprecated.
+          - target: x86_64-apple-darwin
+            os: macos-latest
+            archive: tar.gz
+            binary: difly
+            smoke: false
+          - target: x86_64-unknown-linux-gnu
+            os: ubuntu-latest
+            archive: tar.gz
+            binary: difly
+            smoke: true
+          - target: x86_64-pc-windows-msvc
+            os: windows-latest
+            archive: zip
+            binary: difly.exe
+            smoke: true
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-${{ matrix.target }}
+
+      - name: Linux graphics dependencies
+        if: runner.os == 'Linux'
+        run: >-
+          sudo apt-get update && sudo apt-get install -y
+          pkg-config libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev
+          libfontconfig1-dev libfreetype6-dev libvulkan-dev libudev-dev
+          libx11-dev libx11-xcb-dev libxi-dev libxrender-dev libxrandr-dev
+          libxcb1-dev libxcb-composite0-dev libxcb-randr0-dev
+          libxcb-shape0-dev libxcb-xfixes0-dev
+
+      - name: Build
+        run: cargo build --locked --release --target ${{ matrix.target }}
+
+      - name: Smoke test (--version)
+        if: matrix.smoke
+        shell: bash
+        run: ./target/${{ matrix.target }}/release/${{ matrix.binary }} --version
+
+      - name: Package
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="${RELEASE_TAG}"
+          target="${{ matrix.target }}"
+          base="difly-${tag}-${target}"
+          root="dist/${base}"
+          mkdir -p "${root}"
+
+          cp "target/${target}/release/${{ matrix.binary }}" "${root}/"
+          cp LICENSE "${root}/"
+          cp assets/fonts/ComicMono-LICENSE.txt "${root}/"
+
+          if [[ "${target}" == *-linux-* ]]; then
+            cp packaging/linux/difly.desktop "${root}/"
+            cp assets/icons/difly.svg "${root}/"
+          fi
+
+          mkdir -p dist
+          if [[ "${{ matrix.archive }}" == zip ]]; then
+            (cd dist && 7z a -tzip "${base}.zip" "${base}")
+            archive="dist/${base}.zip"
+          else
+            tar -C dist -czf "dist/${base}.tar.gz" "${base}"
+            archive="dist/${base}.tar.gz"
+          fi
+
+          if command -v sha256sum >/dev/null; then
+            checksum=$(sha256sum "${archive}" | awk '{print $1}')
+          else
+            checksum=$(shasum -a 256 "${archive}" | awk '{print $1}')
+          fi
+          echo "${checksum}  $(basename "${archive}")" > "${archive}.sha256"
+          echo "ARCHIVE=${archive}" >> "${GITHUB_ENV}"
+          echo "CHECKSUM=${checksum}" >> "${GITHUB_ENV}"
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: difly-${{ matrix.target }}
+          path: |
+            dist/*.tar.gz
+            dist/*.zip
+            dist/*.sha256
+
+      - name: Write checksum record
+        shell: bash
+        run: |
+          mkdir -p checksums
+          printf '%s %s\n' "${CHECKSUM}" "$(basename "${ARCHIVE}")" \
+            > "checksums/${{ matrix.target }}.txt"
+
+      - name: Upload checksum record
+        uses: actions/upload-artifact@v4
+        with:
+          name: checksum-${{ matrix.target }}
+          path: checksums/${{ matrix.target }}.txt
+
+  publish:
+    name: Publish GitHub Release
+    needs: build
+    if: >-
+      github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: difly-*
+          path: artifacts
+          merge-multiple: true
+
+      - name: Flatten release assets
+        run: |
+          mkdir -p release-assets
+          find artifacts -type f \( -name '*.tar.gz' -o -name '*.zip' -o -name '*.sha256' \) \
+            -exec cp -t release-assets/ {} +
+
+      - name: Create release and upload assets
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ env.RELEASE_TAG }}
+          name: ${{ env.RELEASE_TAG }}
+          generate_release_notes: true
+          files: release-assets/*
+
+  homebrew-tap:
+    name: Update Homebrew tap
+    needs: publish
+    if: >-
+      github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Skip without tap token
+        id: tap
+        env:
+          HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+        run: |
+          if [ -z "${HOMEBREW_TAP_TOKEN}" ]; then
+            echo "skip=true" >> "${GITHUB_OUTPUT}"
+            echo "::notice::HOMEBREW_TAP_TOKEN is not configured; skipping Homebrew tap update."
+          else
+            echo "skip=false" >> "${GITHUB_OUTPUT}"
+          fi
+
+      - uses: actions/download-artifact@v4
+        if: steps.tap.outputs.skip != 'true'
+        with:
+          pattern: checksum-*
+          path: checksums
+          merge-multiple: true
+
+      - name: Render and push Formula/difly.rb
+        if: steps.tap.outputs.skip != 'true'
+        env:
+          HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          TAG: ${{ env.RELEASE_TAG }}
+          REPO: ${{ github.repository }}
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          version="${TAG#v}"
+          read_hash() {
+            local file
+            file="$(find checksums -type f -name "${1}.txt" -print -quit)"
+            test -n "${file}"
+            awk '{print $1}' "${file}"
+          }
+
+          sha_arm="$(read_hash aarch64-apple-darwin)"
+          sha_intel_mac="$(read_hash x86_64-apple-darwin)"
+          sha_linux="$(read_hash x86_64-unknown-linux-gnu)"
+
+          base="https://github.com/${REPO}/releases/download/${TAG}"
+
+          cat > difly.rb <<EOF
+          class Difly < Formula
+            desc "Git commit and merge GUI with editable diffs and hunk selection"
+            homepage "https://github.com/tommica/difly"
+            license "BSD-3-Clause"
+            version "${version}"
+
+            depends_on "git"
+
+            on_macos do
+              on_arm do
+                url "${base}/difly-${TAG}-aarch64-apple-darwin.tar.gz"
+                sha256 "${sha_arm}"
+              end
+              on_intel do
+                url "${base}/difly-${TAG}-x86_64-apple-darwin.tar.gz"
+                sha256 "${sha_intel_mac}"
+              end
+            end
+
+            on_linux do
+              on_intel do
+                url "${base}/difly-${TAG}-x86_64-unknown-linux-gnu.tar.gz"
+                sha256 "${sha_linux}"
+              end
+            end
+
+            def install
+              bin.install "difly"
+              if OS.linux?
+                (share/"applications").install "difly.desktop"
+                (share/"icons/hicolor/scalable/apps").install "difly.svg"
+              end
+            end
+
+            test do
+              assert_match version.to_s, shell_output("\#{bin}/difly --version")
+            end
+          end
+          EOF
+
+          sed -i 's/^          //' difly.rb
+
+          git clone "https://x-access-token:${HOMEBREW_TAP_TOKEN}@github.com/tommica/homebrew-tap.git" tap
+          cp difly.rb tap/Formula/difly.rb
+          cd tap
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Formula/difly.rb
+          if git diff --staged --quiet; then
+            echo "Formula unchanged; nothing to commit."
+            exit 0
+          fi
+          git commit -m "difly ${TAG}: prebuilt binaries"
+          git push
