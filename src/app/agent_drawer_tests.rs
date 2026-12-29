@@ -164,6 +164,118 @@ pub async fn run(
             assert_turn_at_viewport_top(&view, cx, 1);
         })
         .unwrap();
+
+    assert_ui_responsive_during_slow_agent_turn(&handle, &view, temp, cx).await;
+}
+
+/// Regression: a silent agent used to block the GPUI executor via `rx.recv()`.
+async fn assert_ui_responsive_during_slow_agent_turn(
+    handle: &gpui_kit::AnyWindowHandle,
+    view: &Entity<DiffApp>,
+    temp: &tempfile::TempDir,
+    cx: &mut gpui_kit::AsyncApp,
+) {
+    let script = temp.path().join("mock_agent_slow.py");
+    let mut file = fs::File::create(&script).unwrap();
+    writeln!(
+        file,
+        "import sys, time\n\
+         sys.stdin.read()\n\
+         print('slow agent started\\n', flush=True)\n\
+         time.sleep(2.5)\n\
+         print('slow agent done\\n', flush=True)\n"
+    )
+    .unwrap();
+    drop(file);
+
+    handle
+        .update(cx, |_, window, cx| {
+            view.update(cx, |this, cx| {
+                this.refresh_from_disk(window, cx);
+                this.settings.agent = difly::settings::AgentSettings {
+                    command: difly::agent::test_sync::mock_interpreter_command(&script),
+                    ..difly::settings::AgentSettings::default()
+                };
+                this.agent_open = true;
+                cx.notify();
+            });
+            render(window, cx);
+        })
+        .unwrap();
+
+    wait_for_drawer_probes(handle, view, cx).await;
+    wait_for_tree_probes(handle, view, cx).await;
+
+    handle
+        .update(cx, |_, window, cx| {
+            send_via_prompt_input(window, view, cx, "slow agent check");
+            let target = view.update(cx, |this, cx| {
+                assert!(
+                    this.agent_running,
+                    "expected running=true immediately after send (status={:?})",
+                    this.agent_status
+                );
+                assert!(
+                    this.session.files.len() >= 2,
+                    "expected at least two changed files"
+                );
+                let active = this.session.active.unwrap_or(0);
+                let target = if active == 0 { 1 } else { 0 };
+                this.activate(target, window, cx);
+                assert_eq!(this.session.active, Some(target));
+                assert!(
+                    this.agent_running,
+                    "file switch should not block the in-flight agent turn"
+                );
+                target
+            });
+            click_tree_file(window, view, cx, &format!("file:{target}"));
+            render(window, cx);
+            assert_eq!(
+                view.read(cx).session.active,
+                Some(target),
+                "file tree clicks should work during an in-flight agent turn"
+            );
+            assert!(
+                view.read(cx).agent_running,
+                "agent turn should still be running after UI interaction"
+            );
+        })
+        .unwrap();
+
+    wait_until_agent_done(handle, view, cx).await;
+
+    handle
+        .update(cx, |_, _, cx| {
+            let reply = &view.read(cx).agent_turns.last().expect("turn").reply;
+            assert!(
+                reply.contains("slow agent started") && reply.contains("slow agent done"),
+                "slow mock should eventually stream output (reply={reply:?})"
+            );
+        })
+        .unwrap();
+}
+
+async fn wait_for_tree_probes(
+    handle: &gpui_kit::AnyWindowHandle,
+    view: &Entity<DiffApp>,
+    cx: &mut gpui_kit::AsyncApp,
+) {
+    for _ in 0..60 {
+        cx.background_executor()
+            .timer(Duration::from_millis(50))
+            .await;
+        let ready = handle
+            .update(cx, |_, window, cx| {
+                render(window, cx);
+                view.read(cx).agent_ui_probe.tree_files.len() >= 2
+            })
+            .unwrap();
+        if ready {
+            return;
+        }
+    }
+    panic!("file tree layout probes never populated");
 }
 
 async fn wait_for_drawer_probes(

@@ -199,6 +199,112 @@ mod tests {
     use std::{fs, io::Write, sync::mpsc::RecvTimeoutError, time::Duration};
 
     #[test]
+    fn drawer_slow_script_paces_output() {
+        let _lock = crate::agent::test_sync::subprocess_test_lock();
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("mock_agent_slow.py");
+        let mut file = fs::File::create(&script).unwrap();
+        writeln!(
+            file,
+            "import sys, time\n\
+             sys.stdin.read()\n\
+             print('slow agent started\\n', flush=True)\n\
+             time.sleep(2.5)\n\
+             print('slow agent done\\n', flush=True)\n"
+        )
+        .unwrap();
+        drop(file);
+        let backend = CliBackend::new(AgentSettings {
+            command: crate::agent::test_sync::mock_interpreter_command(&script),
+            ..AgentSettings::default()
+        });
+        let request = AgentRequest {
+            repo_root: dir.path().to_path_buf(),
+            user_prompt: "hello".into(),
+            context: "ctx".into(),
+            scope: ContextScope::File,
+            conflict_mode: false,
+        };
+        let (rx, _handle) = backend.run(request).unwrap();
+        let start = std::time::Instant::now();
+        let mut saw_started = false;
+        let mut saw_done = false;
+        while start.elapsed() < Duration::from_secs(6) {
+            match rx.recv_timeout(Duration::from_millis(100)) {
+                Ok(AgentEvent::TextDelta(delta)) => {
+                    if delta.contains("slow agent started") {
+                        saw_started = true;
+                    }
+                    if delta.contains("slow agent done") {
+                        saw_done = true;
+                        break;
+                    }
+                }
+                Ok(AgentEvent::Finished) => break,
+                Ok(_) => {}
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => break,
+            }
+        }
+        assert!(saw_started, "expected started line");
+        assert!(saw_done, "expected done line");
+        assert!(
+            start.elapsed() >= Duration::from_millis(2300),
+            "expected pacing between agent lines (elapsed {:?})",
+            start.elapsed()
+        );
+    }
+
+    #[test]
+    fn slow_mock_stays_alive_before_first_stdout_line() {
+        let _lock = crate::agent::test_sync::subprocess_test_lock();
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("mock_agent_slow.py");
+        let mut file = fs::File::create(&script).unwrap();
+        writeln!(
+            file,
+            "import sys, time\n\
+             sys.stdin.read()\n\
+             time.sleep(2.0)\n\
+             print('slow chunk 0')\n"
+        )
+        .unwrap();
+        drop(file);
+        let backend = CliBackend::new(AgentSettings {
+            command: crate::agent::test_sync::mock_interpreter_command(&script),
+            ..AgentSettings::default()
+        });
+        let request = AgentRequest {
+            repo_root: dir.path().to_path_buf(),
+            user_prompt: "hello".into(),
+            context: "ctx".into(),
+            scope: ContextScope::File,
+            conflict_mode: false,
+        };
+        let (rx, _handle) = backend.run(request).unwrap();
+        let start = std::time::Instant::now();
+        let mut saw_delta = false;
+        while start.elapsed() < Duration::from_secs(5) {
+            match rx.recv_timeout(Duration::from_millis(100)) {
+                Ok(AgentEvent::TextDelta(_)) => {
+                    saw_delta = true;
+                    break;
+                }
+                Ok(AgentEvent::Finished) => break,
+                Ok(_) => {}
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => break,
+            }
+        }
+        assert!(
+            start.elapsed() >= Duration::from_millis(1500),
+            "expected a silent period before stdout (elapsed {:?})",
+            start.elapsed()
+        );
+        assert!(saw_delta, "expected stdout after the silent period");
+    }
+
+    #[test]
     fn streams_stdout_stderr_and_cancels_cleanly() {
         let _lock = crate::agent::test_sync::subprocess_test_lock();
         let dir = tempfile::tempdir().unwrap();

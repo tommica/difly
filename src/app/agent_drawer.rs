@@ -50,7 +50,7 @@ use difly::agent::{
 use gpui_kit::StatefulInteractiveElement as _;
 use gpui_kit::base::text::{TextView, TextViewState, TextViewStyle};
 use gpui_kit::component::input::Input;
-use std::{path::PathBuf, sync::Arc};
+use std::{path::PathBuf, sync::Arc, sync::mpsc::TryRecvError};
 
 #[derive(Clone, Debug)]
 pub(super) struct AgentTurn {
@@ -186,42 +186,78 @@ you see. No generic praise; cite file:line evidence.",
         });
         self.agent_scroll_follow = false;
         self.agent_scroll_turn_pending = Some(turn_index);
-        cx.notify();
-
-        cx.spawn_in(window, async move |this, cx| {
+        let (bridge_tx, bridge_rx) = std::sync::mpsc::sync_channel::<AgentEvent>(256);
+        std::thread::spawn(move || {
             while let Ok(event) = rx.recv() {
-                let finished = matches!(event, AgentEvent::Finished);
-                let _ = this.update_in(cx, |this, _, cx| {
-                    match event {
-                        AgentEvent::TextDelta(delta) => {
-                            this.agent_streaming.push_str(&delta);
-                            if let Some(turn) = this.agent_turns.last() {
-                                let view = turn.reply_view.clone();
-                                let delta = delta.clone();
-                                view.update(cx, |state, cx| state.push_str(&delta, cx));
-                            }
-                            if this.agent_scroll_follow {
-                                this.agent_reply_scroll.scroll_to_bottom();
-                            }
-                        }
-                        AgentEvent::Trace(line) => this.agent_traces.push(line),
-                        AgentEvent::Error(message) => {
-                            this.agent_status = message.into();
-                        }
-                        AgentEvent::Finished => {}
-                    }
-                    cx.notify();
-                });
-                if finished {
+                if bridge_tx.send(event).is_err() {
                     break;
                 }
             }
-            let _ = this.update_in(cx, |this, _, cx| {
-                this.finish_agent_turn(cx);
-                cx.notify();
-            });
-        })
-        .detach();
+        });
+        self.agent_event_rx = Some(bridge_rx);
+        cx.notify();
+        self.pump_agent_events(window, cx);
+    }
+
+    fn pump_agent_events(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (events, disconnected) = {
+            let Some(rx) = self.agent_event_rx.as_ref() else {
+                return;
+            };
+            let mut disconnected = false;
+            let mut events = Vec::new();
+            loop {
+                match rx.try_recv() {
+                    Ok(event) => events.push(event),
+                    Err(TryRecvError::Empty) => break,
+                    Err(TryRecvError::Disconnected) => {
+                        disconnected = true;
+                        break;
+                    }
+                }
+            }
+            (events, disconnected)
+        };
+        let mut finished = false;
+        for event in events {
+            finished |= matches!(&event, AgentEvent::Finished);
+            self.dispatch_agent_event(event, cx);
+        }
+        if finished || disconnected {
+            self.agent_event_rx = None;
+            self.finish_agent_turn(cx);
+            cx.notify();
+            return;
+        }
+        if !self.agent_running {
+            return;
+        }
+        let view = cx.entity();
+        window.defer(cx, move |window, cx| {
+            view.update(cx, |this, cx| this.pump_agent_events(window, cx));
+        });
+    }
+
+    fn dispatch_agent_event(&mut self, event: AgentEvent, cx: &mut Context<Self>) {
+        match event {
+            AgentEvent::TextDelta(delta) => {
+                self.agent_streaming.push_str(&delta);
+                if let Some(turn) = self.agent_turns.last() {
+                    let view = turn.reply_view.clone();
+                    let delta = delta.clone();
+                    view.update(cx, |state, cx| state.push_str(&delta, cx));
+                }
+                if self.agent_scroll_follow {
+                    self.agent_reply_scroll.scroll_to_bottom();
+                }
+            }
+            AgentEvent::Trace(line) => self.agent_traces.push(line),
+            AgentEvent::Error(message) => {
+                self.agent_status = message.into();
+            }
+            AgentEvent::Finished => {}
+        }
+        cx.notify();
     }
 
     fn finish_agent_turn(&mut self, cx: &mut Context<Self>) {
@@ -261,6 +297,7 @@ you see. No generic praise; cite file:line evidence.",
         if let Some(handle) = self.agent_run.take() {
             handle.cancel();
         }
+        self.agent_event_rx = None;
         self.finish_agent_turn(cx);
         self.agent_status = "Stopped".into();
         cx.notify();
