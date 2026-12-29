@@ -333,21 +333,11 @@ mod tests {
         git(&["init", "-q"]);
         git(&["config", "user.name", "Test"]);
         git(&["config", "user.email", "test@example.com"]);
+        git(&["config", "commit.gpgsign", "false"]);
         git(&["config", "core.autocrlf", "false"]);
-        git(&["config", "core.eol", "lf"]);
         fs::write(dir.path().join("code.rs"), "one\nkeep\nthree\n").unwrap();
         git(&["add", "."]);
-        git(&[
-            "-c",
-            "user.name=Test",
-            "-c",
-            "user.email=test@example.com",
-            "-c",
-            "commit.gpgsign=false",
-            "commit",
-            "-qm",
-            "Initial",
-        ]);
+        git(&["commit", "-qm", "Initial"]);
         fs::write(dir.path().join("code.rs"), "ONE\nkeep\nTHREE\n").unwrap();
         let mut s = Session::open(dir.path()).unwrap();
         s.activate(0).unwrap();
@@ -459,18 +449,7 @@ mod tests {
         let request = session.commit_request().unwrap();
         session
             .repo
-            .git(&[
-                "-c",
-                "user.name=Test",
-                "-c",
-                "user.email=test@example.com",
-                "-c",
-                "commit.gpgsign=false",
-                "commit",
-                "--allow-empty",
-                "-m",
-                "External commit",
-            ])
+            .git(&["commit", "--allow-empty", "-m", "External commit"])
             .unwrap();
         assert!(request.execute().is_err());
     }

@@ -25,6 +25,7 @@ fn repo() -> (TempDir, Repo) {
     );
     git(temp.path(), &["config", "commit.gpgsign", "false"]);
     git(temp.path(), &["config", "core.autocrlf", "false"]);
+    git(temp.path(), &["config", "core.fsmonitor", "false"]);
     let repo = Repo::open(temp.path()).unwrap();
     (temp, repo)
 }

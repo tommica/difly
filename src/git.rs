@@ -131,6 +131,9 @@ impl Repo {
     pub fn command(&self) -> Command {
         let mut c = Command::new("git");
         c.arg("--literal-pathspecs").arg("-C").arg(&self.root);
+        // Fsmonitor rewrites the on-disk index during status/scan/commit; keep it off so
+        // a failed commit can restore the pre-commit index byte-for-byte.
+        c.args(["-c", "core.fsmonitor=false"]);
         c.env("GIT_TERMINAL_PROMPT", "0");
         c.env("GIT_EDITOR", "true");
         c
@@ -804,6 +807,30 @@ impl Repo {
         prepare_only: bool,
     ) -> Result<String> {
         ensure!(!message.trim().is_empty(), "Enter a commit message");
+        let main_index = self.index_path()?;
+        let index_before = if prepare_only {
+            None
+        } else if main_index.exists() {
+            Some(fs::read(&main_index)?)
+        } else {
+            None
+        };
+        let result = self.commit_impl_inner(files, message, amend, expected_head, prepare_only);
+        if result.is_err()
+            && let Some(backup) = index_before
+        {
+            fs::write(&main_index, backup)?;
+        }
+        result
+    }
+    fn commit_impl_inner(
+        &self,
+        files: &[File],
+        message: &str,
+        amend: bool,
+        expected_head: Option<&str>,
+        prepare_only: bool,
+    ) -> Result<String> {
         for state in [
             "rebase-merge",
             "rebase-apply",
@@ -945,8 +972,17 @@ impl Repo {
         }
         let output = run(&args, None)?;
         // No working-tree update: leave every unselected edit exactly where it is.
-        self.git(&["read-tree", "HEAD"]).context("Commit succeeded, but staging could not be normalized. Run git reset --mixed HEAD to finish")?;
+        self.git(&["read-tree", "HEAD"]).context(
+            "Commit succeeded, but staging could not be normalized. Run git reset --mixed HEAD to finish",
+        )?;
         Ok(String::from_utf8_lossy(&output).trim().into())
+    }
+
+    fn index_path(&self) -> Result<PathBuf> {
+        let path = self.git(&["rev-parse", "--git-path", "index"])?;
+        Ok(self
+            .root
+            .join(bytes_path(path.strip_suffix(b"\n").unwrap_or(&path))))
     }
 }
 
