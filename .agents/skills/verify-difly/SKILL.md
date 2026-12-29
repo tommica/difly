@@ -40,11 +40,9 @@ Expected `--version` output shape: `difly 0.1.3` (version comes from `Cargo.toml
 | **PASS** | Command exits 0; tests report `test result: ok` with zero failures. |
 | **FAIL (regression)** | `fmt`/`clippy`/`build` fails, or any test fails for reasons tied to your change (new assertion, changed behavior). |
 | **FAIL (pre-existing on master)** | Same failure on clean `master` without your changes — note it in the PR; do not weaken tests. |
-| **Environment limitation** | Headless GPU/surface errors on `ui_workflow`, or known Linux-only index-byte drift — see below; not automatically a product bug. |
+| **Environment limitation** | Headless GPU/surface errors on `ui_workflow` — see [GUI / native window](#gui--native-window-verification); not automatically a product bug. |
 
-### Known master caveat (Linux)
-
-On some Linux hosts (including minimal cloud VMs), `tests/git_workflow.rs::failed_hook_preserves_index_and_worktree` can fail because Git rewrites `.git/index` (e.g. FSMonitor / `FSMN` entries) when a `pre-commit` hook runs. The test compares raw index bytes before and after a failed commit. **36/37** `git_workflow` tests pass; the hook *behavior* (commit fails, HEAD and worktree unchanged) still holds — only the index byte-equality assertion may differ from macOS/CI. Treat as **environment/Git version**, not a reason to skip other tests.
+Failed commits restore the on-disk Git index byte-for-byte (`src/git.rs` disables fsmonitor and backs up the index); `git_workflow::failed_hook_preserves_index_and_worktree` must pass on Unix CI and local Linux/macOS.
 
 ## Linux prerequisites
 
@@ -179,14 +177,16 @@ On failure of `ui_workflow`, read the panic site in `native_tests.rs` and status
 | Language detection / syntax | `src/app/language.rs` | `language::tests` |
 | Indentation / tab display | `src/app/indentation.rs` | `indentation::tests` |
 | Demo repo script | `scripts/create-demo.sh` | Manual `cargo run -- demo-files` |
-| CI pipeline | `.github/workflows/ci.yml` | GitHub Actions on push/PR |
+| CI pipeline | `.github/workflows/ci.yml` | GitHub Actions on push/PR (fmt, clippy, test, release build, `--version`) |
+| Tag release / Homebrew tap | `.github/workflows/release.yml` | Maintainer-only (`v*` tags or manual dispatch); not part of this gate |
 
 ## Unit tests in the GUI crate
 
-`cargo test --locked --all-targets` also runs embedded tests in `src/main.rs` (app modules) and `src/lib.rs` (`session`, `settings`). Counts as of current layout: **11** lib tests, **8** bin tests, **37** `git_workflow` integration tests.
+`cargo test --locked --all-targets` also runs embedded tests in `src/main.rs` (app modules) and `src/lib.rs` (`session`, `settings`). Typical counts: **11** lib tests (9 `session`, 2 `settings`), **8** bin tests, **37** `git_workflow` tests on Unix (**33** on Windows — four tests are `#[cfg(unix)]`, including hook and symlink coverage).
 
 ## What not to do
 
 - Do not add or run tests under `.cursor/skills/` — project skills belong in `.agents/skills/`.
 - Do not commit `demo-files/` or change application Rust/tests to make verification “easier”.
-- Do not push to `master`; verify on a branch and let CI confirm on the PR.
+- Do not push to `master`, create release tags, or run `.github/workflows/release.yml` from agent verification — publishing uses maintainer secrets (`HOMEBREW_TAP_TOKEN`); see `packaging/README.md`.
+- Verify on a branch and let CI confirm on the PR.
