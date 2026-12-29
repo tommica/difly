@@ -60,7 +60,13 @@ pub(super) fn click_tree_file(window: &mut Window, view: &Entity<DiffApp>, cx: &
         .get(id)
         .copied()
         .unwrap_or_else(|| panic!("missing tree bounds for {id}"));
-    mouse_click(window, bounds.center(), cx);
+    // Aim past the include checkbox so the click selects the row (see gpui-base tree
+    // `on_entry_click`), not toggles inclusion.
+    let position = point(
+        bounds.left() + bounds.size.width * 0.72,
+        bounds.top() + bounds.size.height * 0.5,
+    );
+    mouse_click(window, position, cx);
 }
 
 pub(super) fn click_inline_markdown_link(
@@ -123,6 +129,16 @@ pub(super) fn send_via_prompt_input(
     cx: &mut App,
     text: &str,
 ) {
+    send_prompt_only(window, view, cx, text);
+    render(window, cx);
+}
+
+pub(super) fn send_prompt_only(
+    window: &mut Window,
+    view: &Entity<DiffApp>,
+    cx: &mut App,
+    text: &str,
+) {
     let prompt = view.read(cx).agent_ui_probe.prompt.expect("prompt bounds");
     mouse_click(window, prompt.center(), cx);
     view.update(cx, |this, cx| {
@@ -134,6 +150,15 @@ pub(super) fn send_via_prompt_input(
     render(window, cx);
     let send = view.read(cx).agent_ui_probe.send.expect("send bounds");
     mouse_click(window, send.center(), cx);
+}
+
+pub(super) fn click_stop_button(window: &mut Window, view: &Entity<DiffApp>, cx: &mut App) {
+    let stop = view
+        .read(cx)
+        .agent_ui_probe
+        .stop
+        .expect("stop bounds while agent is running");
+    mouse_click(window, stop.center(), cx);
     render(window, cx);
 }
 

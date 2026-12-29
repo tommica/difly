@@ -41,6 +41,7 @@ pub(super) struct AgentUiProbe {
     pub ref_chips: HashMap<u32, Bounds<Pixels>>,
     pub prompt: Option<Bounds<Pixels>>,
     pub send: Option<Bounds<Pixels>>,
+    pub stop: Option<Bounds<Pixels>>,
     pub tree_files: HashMap<String, Bounds<Pixels>>,
 }
 use difly::agent::{
@@ -50,7 +51,7 @@ use difly::agent::{
 use gpui_kit::StatefulInteractiveElement as _;
 use gpui_kit::base::text::{TextView, TextViewState, TextViewStyle};
 use gpui_kit::component::input::Input;
-use std::{path::PathBuf, sync::Arc, sync::mpsc::TryRecvError};
+use std::{path::PathBuf, sync::Arc};
 
 #[derive(Clone, Debug)]
 pub(super) struct AgentTurn {
@@ -160,20 +161,14 @@ you see. No generic praise; cite file:line evidence.",
             scope: self.agent_scope,
             conflict_mode: self.agent_conflict(),
         };
-        let (rx, handle) = match backend.run(request) {
-            Ok(pair) => pair,
-            Err(message) => {
-                self.agent_status = message.into();
-                cx.notify();
-                return;
-            }
-        };
+        let epoch = self.agent_turn_epoch.wrapping_add(1);
+        self.agent_turn_epoch = epoch;
         self.agent_status = "Streaming…".into();
         self.agent_running = true;
         self.agent_streaming.clear();
         self.agent_traces.clear();
         self.agent_trace_open = false;
-        self.agent_run = Some(handle);
+        self.agent_run = None;
         let reply_view = cx.new(|cx| TextViewState::markdown("", cx));
         let turn_index = self.agent_turns.len();
         self.agent_turns.push(AgentTurn {
@@ -186,56 +181,87 @@ you see. No generic praise; cite file:line evidence.",
         });
         self.agent_scroll_follow = false;
         self.agent_scroll_turn_pending = Some(turn_index);
-        let (bridge_tx, bridge_rx) = std::sync::mpsc::sync_channel::<AgentEvent>(256);
-        std::thread::spawn(move || {
-            while let Ok(event) = rx.recv() {
-                if bridge_tx.send(event).is_err() {
-                    break;
-                }
-            }
-        });
-        self.agent_event_rx = Some(bridge_rx);
         cx.notify();
-        self.pump_agent_events(window, cx);
-    }
 
-    fn pump_agent_events(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (events, disconnected) = {
-            let Some(rx) = self.agent_event_rx.as_ref() else {
-                return;
+        let agent_settings = self.settings.agent.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::ZERO)
+                .await;
+
+            let run_result = cx
+                .background_executor()
+                .spawn(async move { ActiveAgentBackend::new(&agent_settings).run(request) })
+                .await;
+            let (rx, handle) = match run_result {
+                Ok(pair) => pair,
+                Err(message) => {
+                    let _ = this.update_in(cx, |this, _, cx| {
+                        if this.agent_turn_epoch != epoch {
+                            return;
+                        }
+                        this.fail_agent_turn(message, cx);
+                    });
+                    return;
+                }
             };
-            let mut disconnected = false;
-            let mut events = Vec::new();
-            loop {
-                match rx.try_recv() {
-                    Ok(event) => events.push(event),
-                    Err(TryRecvError::Empty) => break,
-                    Err(TryRecvError::Disconnected) => {
-                        disconnected = true;
+
+            let adopt = this
+                .update_in(cx, |this, _, _| this.agent_turn_epoch == epoch)
+                .unwrap_or(false);
+            if !adopt {
+                handle.cancel();
+                return;
+            }
+            let _ = this.update_in(cx, |this, _, _| {
+                this.agent_run = Some(handle);
+            });
+
+            let (async_tx, async_rx) = smol::channel::unbounded();
+            std::thread::spawn(move || {
+                while let Ok(event) = rx.recv() {
+                    if async_tx.send_blocking(event).is_err() {
                         break;
                     }
                 }
+            });
+
+            while let Ok(event) = async_rx.recv().await {
+                let done = this
+                    .update_in(cx, |this, _, cx| {
+                        if this.agent_turn_epoch != epoch {
+                            return true;
+                        }
+                        let finished = matches!(&event, AgentEvent::Finished);
+                        this.dispatch_agent_event(event, cx);
+                        if finished {
+                            this.finish_agent_turn(cx);
+                        }
+                        cx.notify();
+                        finished
+                    })
+                    .unwrap_or(true);
+                if done {
+                    break;
+                }
+                cx.background_executor()
+                    .timer(std::time::Duration::ZERO)
+                    .await;
             }
-            (events, disconnected)
-        };
-        let mut finished = false;
-        for event in events {
-            finished |= matches!(&event, AgentEvent::Finished);
-            self.dispatch_agent_event(event, cx);
+        })
+        .detach();
+    }
+
+    fn fail_agent_turn(&mut self, message: String, cx: &mut Context<Self>) {
+        self.agent_running = false;
+        self.agent_run = None;
+        self.agent_streaming.clear();
+        self.agent_traces.clear();
+        if let Some(turn) = self.agent_turns.last_mut() {
+            turn.traces.clear();
         }
-        if finished || disconnected {
-            self.agent_event_rx = None;
-            self.finish_agent_turn(cx);
-            cx.notify();
-            return;
-        }
-        if !self.agent_running {
-            return;
-        }
-        let view = cx.entity();
-        window.defer(cx, move |window, cx| {
-            view.update(cx, |this, cx| this.pump_agent_events(window, cx));
-        });
+        self.agent_status = message.into();
+        cx.notify();
     }
 
     fn dispatch_agent_event(&mut self, event: AgentEvent, cx: &mut Context<Self>) {
@@ -294,10 +320,10 @@ you see. No generic praise; cite file:line evidence.",
     }
 
     pub(super) fn agent_stop(&mut self, cx: &mut Context<Self>) {
+        self.agent_turn_epoch = self.agent_turn_epoch.wrapping_add(1);
         if let Some(handle) = self.agent_run.take() {
             handle.cancel();
         }
-        self.agent_event_rx = None;
         self.finish_agent_turn(cx);
         self.agent_status = "Stopped".into();
         cx.notify();
@@ -656,12 +682,23 @@ The drawer stays read-only — no file edits."
                             )
                     })
                     .child(if running {
-                        div().child(
-                            Button::new("agent-stop")
-                                .label("Stop")
-                                .xsmall()
-                                .on_click(cx.listener(|this, _, _, cx| this.agent_stop(cx))),
-                        )
+                        let probe_view = view.clone();
+                        div()
+                            .relative()
+                            .when(cfg!(feature = "ui-tests"), {
+                                let probe_view = probe_view.clone();
+                                move |d| {
+                                    d.child(track_probe(probe_view, |this, bounds| {
+                                        this.agent_ui_probe.stop = Some(bounds);
+                                    }))
+                                }
+                            })
+                            .child(
+                                Button::new("agent-stop")
+                                    .label("Stop")
+                                    .xsmall()
+                                    .on_click(cx.listener(|this, _, _, cx| this.agent_stop(cx))),
+                            )
                     } else {
                         let probe_view = view.clone();
                         div()

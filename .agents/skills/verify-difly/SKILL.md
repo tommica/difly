@@ -177,7 +177,7 @@ Opt-in integration test (README + `Cargo.toml` feature `ui-tests`):
 cargo test --locked --features ui-tests --test ui_workflow
 ```
 
-Implementation: `tests/ui_workflow.rs` delegates to `src/app/native_tests.rs` (`harness = false` — runs as a standalone binary-style test). It exercises partial hunk commit, amend draft restore, revert/undo revert, unified review toggle, external-edit protection, settings draft persistence, and an agent-drawer block (`src/app/agent_drawer_tests.rs` + `agent_drawer_harness.rs`): mock CLI, slow mock (`mock_agent_slow.py`) proving the UI stays interactive during a silent agent wait, real `PlatformInput` wheel/clicks/drag keystrokes against probed bounds, scroll-to-turn alignment, inline ref link grid-click, ref chip click, prompt+Send second turn, and drag-select (clipboard copy is best-effort under xvfb).
+Implementation: `tests/ui_workflow.rs` delegates to `src/app/native_tests.rs` (`harness = false` — runs as a standalone binary-style test). It exercises partial hunk commit, amend draft restore, revert/undo revert, unified review toggle, external-edit protection, settings draft persistence, and an agent-drawer block (`src/app/agent_drawer_tests.rs` + `agent_drawer_harness.rs`): mock CLI, release-file mock proving the UI stays interactive during an in-flight turn (tree click + Stop + quick resend), real `PlatformInput` wheel/clicks/drag keystrokes against probed bounds, scroll-to-turn alignment, inline ref link grid-click, ref chip click, prompt+Send second turn, and drag-select (clipboard copy is best-effort under xvfb).
 
 ### macOS
 

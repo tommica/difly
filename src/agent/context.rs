@@ -401,4 +401,23 @@ mod tests {
         assert!(ctx.contains("merge conflict"));
         assert!(ctx.contains("MERGE_HEAD"));
     }
+
+    #[test]
+    #[ignore = "run scripts/create-demo.sh first; logs demo-files build_context_ms"]
+    fn demo_repo_build_context_ms() {
+        use crate::session::Session;
+        use std::time::Instant;
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("demo-files");
+        if !root.is_dir() {
+            eprintln!("skip: demo-files missing (run scripts/create-demo.sh)");
+            return;
+        }
+        let mut session = Session::open(&root).unwrap();
+        let start = Instant::now();
+        build_context(&mut session, ContextScope::WholeDiff, None, None).unwrap();
+        eprintln!(
+            "demo-files build_context_ms={}",
+            start.elapsed().as_millis()
+        );
+    }
 }
