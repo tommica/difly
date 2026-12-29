@@ -698,7 +698,7 @@ impl Render for DiffApp {
                 .child(resizable_panel().child(diff_column))
                 .child(
                     resizable_panel()
-                        .size(px(260.))
+                        .size(px(340.))
                         .child(self.agent_drawer(palette, cx)),
                 )
                 .into_any_element()

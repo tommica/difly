@@ -74,6 +74,8 @@ pub struct DiffApp {
     agent_running: bool,
     agent_status: SharedString,
     agent_run: Option<difly::agent::AgentRunHandle>,
+    agent_reply_scroll: ScrollHandle,
+    agent_scroll_follow: bool,
     blast_radius: difly::blast_radius::BlastRadiusReport,
     blast_popover_open: bool,
 }
@@ -239,6 +241,8 @@ impl DiffApp {
             agent_running: false,
             agent_status: "Ask about the diff — read-only, no file edits.".into(),
             agent_run: None,
+            agent_reply_scroll: ScrollHandle::new(),
+            agent_scroll_follow: true,
             blast_radius: difly::blast_radius::BlastRadiusReport::default(),
             blast_popover_open: false,
         };

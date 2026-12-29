@@ -105,10 +105,9 @@ impl AgentBackend for CliBackend {
                         break;
                     }
                     match line {
-                        Ok(line) if !line.is_empty() => {
+                        Ok(line) => {
                             let _ = tx.send(AgentEvent::TextDelta(format!("{line}\n")));
                         }
-                        Ok(_) => {}
                         Err(e) => {
                             let _ = tx.send(AgentEvent::Error(e.to_string()));
                             break;
@@ -210,6 +209,8 @@ mod tests {
             "import sys\n\
              sys.stdin.read()\n\
              print('line1')\n\
+             print()\n\
+             print('line2')\n\
              print('line2', file=sys.stderr)\n"
         )
         .unwrap();
@@ -246,6 +247,11 @@ mod tests {
         handle.cancel();
         assert!(finished, "expected Finished event");
         assert!(deltas.iter().any(|d| d.contains("line1")));
+        assert!(
+            deltas.concat().contains("line1\n\nline2\n"),
+            "blank stdout lines should be preserved: {:?}",
+            deltas
+        );
         while std::time::Instant::now() < deadline {
             match rx.recv_timeout(Duration::from_millis(50)) {
                 Ok(AgentEvent::Trace(s)) => traces.push(s),

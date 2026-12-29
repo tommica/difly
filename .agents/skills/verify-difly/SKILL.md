@@ -66,7 +66,7 @@ Edition **2024** (`Cargo.toml`) needs a current **stable** toolchain (not older 
 
 ## Agent drawer (read-only) and backends
 
-The bottom **agent drawer** (`src/app/agent_drawer.rs`) streams diff context to an external agent. It is **read-only**: no file edits from the drawer; caller refs can open read-only previews for paths outside the current diff.
+The bottom **agent drawer** (`src/app/agent_drawer.rs`) streams diff context to an external agent. It is **read-only**: no file edits from the drawer; caller refs can open read-only previews for paths outside the current diff. Replies render as Markdown via gpui-kit `TextView`; the transcript scrolls above the quick-ask row while the header and input stay fixed.
 
 - **CLI backend** (`settings.agent.backend = "cli"`): spawns `settings.agent.command`, delivers prompt via stdin or final argv (`prompt_via` in `src/settings.rs`).
 - **ACP backend** (`backend = "acp"`): JSON-RPC over stdio (`src/agent/acp.rs`, permissions in `src/agent/acp/permission.rs`).
@@ -97,7 +97,7 @@ cargo run --locked -- demo-files
 
 In the app: **Ctrl/Cmd+Shift+A** toggles the drawer (`ToggleAgent` in `src/app/mod.rs`). Send any prompt; expect mock stdout/ACP text in the transcript. Confirm the status line still states read-only behavior. Use a temp `DIFLY_CONFIG_DIR` from the setup script so real user settings are untouched.
 
-Fixtures: `.agents/skills/verify-difly/fixtures/mock_agent_cli.py`, `mock_agent_acp.py`.
+Fixtures: `.agents/skills/verify-difly/fixtures/mock_agent_cli.py`, `mock_agent_cli_markdown.py` (long Markdown reply for drawer scroll/render checks), `mock_agent_acp.py`.
 
 ## Blast-radius indicators
 
@@ -200,8 +200,8 @@ Many cloud VMs **cannot** create a WGPU surface (`Failed to create surface for a
 There is no screenshot diff harness in-repo. When you have a display:
 
 1. Run `cargo run -- demo-files` (or `scripts/create-demo.sh` first).
-2. Exercise file tree, side-by-side edit, unified review, blast pill, agent drawer (with mock config), themes, hunk toggles, commit/amend.
-3. Capture screen recording or screenshots manually for PR evidence.
+2. Exercise file tree, side-by-side edit, unified review, blast pill, agent drawer (with mock config; `mock_agent_cli_markdown.py` for long Markdown), themes, hunk toggles, commit/amend.
+3. Capture screen recording or screenshots manually for PR evidence. Optional headless helper: `bash scripts/verify-agent-drawer-xvfb.sh` (needs a working WGPU surface under xvfb; many cloud VMs cannot create one).
 
 On failure of `ui_workflow`, read the panic site in `native_tests.rs` and status strings (`Committed`, `save_failed`, etc.) — assertions encode expected UI/session state.
 
