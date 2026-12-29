@@ -978,6 +978,16 @@ impl Repo {
         Ok(String::from_utf8_lossy(&output).trim().into())
     }
 
+    /// All tracked paths in the repository (git ls-files).
+    pub fn list_tracked_files(&self) -> Result<Vec<PathBuf>> {
+        let out = self.git(&["ls-files", "-z"])?;
+        Ok(out
+            .split(|&b| b == 0)
+            .filter(|e| !e.is_empty())
+            .map(bytes_path)
+            .collect())
+    }
+
     fn index_path(&self) -> Result<PathBuf> {
         let path = self.git(&["rev-parse", "--git-path", "index"])?;
         Ok(self

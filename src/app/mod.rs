@@ -1,4 +1,5 @@
 mod agent_drawer;
+mod blast_radius_ui;
 mod file_tree;
 mod indentation;
 mod language;
@@ -73,6 +74,8 @@ pub struct DiffApp {
     agent_running: bool,
     agent_status: SharedString,
     agent_run: Option<difly::agent::AgentRunHandle>,
+    blast_radius: difly::blast_radius::BlastRadiusReport,
+    blast_popover_open: bool,
 }
 impl DiffApp {
     pub fn new(
@@ -236,7 +239,10 @@ impl DiffApp {
             agent_running: false,
             agent_status: "Ask about the diff — read-only, no file edits.".into(),
             agent_run: None,
+            blast_radius: difly::blast_radius::BlastRadiusReport::default(),
+            blast_popover_open: false,
         };
+        app.refresh_blast_radius();
         if !app.session.files.is_empty() {
             app.activate(0, window, cx);
             app.working.update(cx, |s, cx| s.focus(window, cx));

@@ -136,6 +136,7 @@ impl DiffApp {
     }
     pub(super) fn reload_view(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.rebuild_tree(cx);
+        self.refresh_blast_radius();
         self.branch = self.session.repo.branch();
         self.gutter_bands.clear();
         let index = self.session.active.unwrap_or(0);
