@@ -5,7 +5,6 @@ use crate::{
 };
 use std::{
     io::{BufRead, BufReader, Write},
-    path::Path,
     process::{Command, Stdio},
     sync::mpsc,
     thread,
@@ -34,7 +33,7 @@ impl CliBackend {
                 .settings
                 .command
                 .first()
-                .is_some_and(|p| program_available(p))
+                .is_some_and(|p| crate::agent::program::program_available(p))
     }
 }
 
@@ -50,7 +49,7 @@ impl AgentBackend for CliBackend {
             );
         }
         let program = self.settings.command[0].clone();
-        if !program_available(&program) {
+        if !crate::agent::program::program_available(&program) {
             return Err(format!(
                 "Agent command `{}` was not found on PATH. Check your `agent.command` settings.",
                 program
@@ -193,16 +192,6 @@ impl AgentRunHandle {
     }
 }
 
-fn program_available(program: &str) -> bool {
-    if program.contains('/') {
-        return Path::new(program).is_file();
-    }
-    let Some(path) = std::env::var_os("PATH") else {
-        return false;
-    };
-    std::env::split_paths(&path).any(|dir| dir.join(program).is_file())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -211,26 +200,21 @@ mod tests {
 
     #[test]
     fn streams_stdout_stderr_and_cancels_cleanly() {
+        let _lock = crate::agent::test_sync::subprocess_test_lock();
         let dir = tempfile::tempdir().unwrap();
-        let script = dir.path().join("mock_agent.sh");
+        let script = dir.path().join("mock_agent.py");
         let mut file = fs::File::create(&script).unwrap();
         writeln!(
             file,
-            "#!/bin/sh\n\
-             cat\n\
-             echo line1\n\
-             echo line2 >&2\n\
-             while read line; do :; done\n"
+            "import sys\n\
+             sys.stdin.read()\n\
+             print('line1')\n\
+             print('line2', file=sys.stderr)\n"
         )
         .unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
-        }
         drop(file);
         let backend = CliBackend::new(AgentSettings {
-            command: vec!["sh".into(), script.to_string_lossy().into_owned()],
+            command: crate::agent::test_sync::mock_interpreter_command(&script),
             ..AgentSettings::default()
         });
         let request = AgentRequest {

@@ -1,7 +1,10 @@
 pub mod backend;
 pub mod cli;
 pub mod context;
+mod program;
 pub mod refs;
+#[cfg(test)]
+mod test_sync;
 
 pub use backend::{AgentBackend, AgentEvent, AgentRequest, AgentRunHandle};
 pub use cli::CliBackend;
