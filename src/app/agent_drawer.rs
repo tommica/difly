@@ -41,6 +41,7 @@ pub(super) struct AgentUiProbe {
     pub ref_chips: HashMap<u32, Bounds<Pixels>>,
     pub prompt: Option<Bounds<Pixels>>,
     pub send: Option<Bounds<Pixels>>,
+    pub stop: Option<Bounds<Pixels>>,
     pub tree_files: HashMap<String, Bounds<Pixels>>,
 }
 use difly::agent::{
@@ -160,20 +161,14 @@ you see. No generic praise; cite file:line evidence.",
             scope: self.agent_scope,
             conflict_mode: self.agent_conflict(),
         };
-        let (rx, handle) = match backend.run(request) {
-            Ok(pair) => pair,
-            Err(message) => {
-                self.agent_status = message.into();
-                cx.notify();
-                return;
-            }
-        };
+        let epoch = self.agent_turn_epoch.wrapping_add(1);
+        self.agent_turn_epoch = epoch;
         self.agent_status = "Streaming…".into();
         self.agent_running = true;
         self.agent_streaming.clear();
         self.agent_traces.clear();
         self.agent_trace_open = false;
-        self.agent_run = Some(handle);
+        self.agent_run = None;
         let reply_view = cx.new(|cx| TextViewState::markdown("", cx));
         let turn_index = self.agent_turns.len();
         self.agent_turns.push(AgentTurn {
@@ -188,40 +183,107 @@ you see. No generic praise; cite file:line evidence.",
         self.agent_scroll_turn_pending = Some(turn_index);
         cx.notify();
 
+        let agent_settings = self.settings.agent.clone();
         cx.spawn_in(window, async move |this, cx| {
-            while let Ok(event) = rx.recv() {
-                let finished = matches!(event, AgentEvent::Finished);
-                let _ = this.update_in(cx, |this, _, cx| {
-                    match event {
-                        AgentEvent::TextDelta(delta) => {
-                            this.agent_streaming.push_str(&delta);
-                            if let Some(turn) = this.agent_turns.last() {
-                                let view = turn.reply_view.clone();
-                                let delta = delta.clone();
-                                view.update(cx, |state, cx| state.push_str(&delta, cx));
-                            }
-                            if this.agent_scroll_follow {
-                                this.agent_reply_scroll.scroll_to_bottom();
-                            }
+            cx.background_executor()
+                .timer(std::time::Duration::ZERO)
+                .await;
+
+            let run_result = cx
+                .background_executor()
+                .spawn(async move { ActiveAgentBackend::new(&agent_settings).run(request) })
+                .await;
+            let (rx, handle) = match run_result {
+                Ok(pair) => pair,
+                Err(message) => {
+                    let _ = this.update_in(cx, |this, _, cx| {
+                        if this.agent_turn_epoch != epoch {
+                            return;
                         }
-                        AgentEvent::Trace(line) => this.agent_traces.push(line),
-                        AgentEvent::Error(message) => {
-                            this.agent_status = message.into();
-                        }
-                        AgentEvent::Finished => {}
+                        this.fail_agent_turn(message, cx);
+                    });
+                    return;
+                }
+            };
+
+            let adopt = this
+                .update_in(cx, |this, _, _| this.agent_turn_epoch == epoch)
+                .unwrap_or(false);
+            if !adopt {
+                handle.cancel();
+                return;
+            }
+            let _ = this.update_in(cx, |this, _, _| {
+                this.agent_run = Some(handle);
+            });
+
+            let (async_tx, async_rx) = smol::channel::unbounded();
+            std::thread::spawn(move || {
+                while let Ok(event) = rx.recv() {
+                    if async_tx.send_blocking(event).is_err() {
+                        break;
                     }
-                    cx.notify();
-                });
-                if finished {
+                }
+            });
+
+            while let Ok(event) = async_rx.recv().await {
+                let done = this
+                    .update_in(cx, |this, _, cx| {
+                        if this.agent_turn_epoch != epoch {
+                            return true;
+                        }
+                        let finished = matches!(&event, AgentEvent::Finished);
+                        this.dispatch_agent_event(event, cx);
+                        if finished {
+                            this.finish_agent_turn(cx);
+                        }
+                        cx.notify();
+                        finished
+                    })
+                    .unwrap_or(true);
+                if done {
                     break;
                 }
+                cx.background_executor()
+                    .timer(std::time::Duration::ZERO)
+                    .await;
             }
-            let _ = this.update_in(cx, |this, _, cx| {
-                this.finish_agent_turn(cx);
-                cx.notify();
-            });
         })
         .detach();
+    }
+
+    fn fail_agent_turn(&mut self, message: String, cx: &mut Context<Self>) {
+        self.agent_running = false;
+        self.agent_run = None;
+        self.agent_streaming.clear();
+        self.agent_traces.clear();
+        if let Some(turn) = self.agent_turns.last_mut() {
+            turn.traces.clear();
+        }
+        self.agent_status = message.into();
+        cx.notify();
+    }
+
+    fn dispatch_agent_event(&mut self, event: AgentEvent, cx: &mut Context<Self>) {
+        match event {
+            AgentEvent::TextDelta(delta) => {
+                self.agent_streaming.push_str(&delta);
+                if let Some(turn) = self.agent_turns.last() {
+                    let view = turn.reply_view.clone();
+                    let delta = delta.clone();
+                    view.update(cx, |state, cx| state.push_str(&delta, cx));
+                }
+                if self.agent_scroll_follow {
+                    self.agent_reply_scroll.scroll_to_bottom();
+                }
+            }
+            AgentEvent::Trace(line) => self.agent_traces.push(line),
+            AgentEvent::Error(message) => {
+                self.agent_status = message.into();
+            }
+            AgentEvent::Finished => {}
+        }
+        cx.notify();
     }
 
     fn finish_agent_turn(&mut self, cx: &mut Context<Self>) {
@@ -258,6 +320,7 @@ you see. No generic praise; cite file:line evidence.",
     }
 
     pub(super) fn agent_stop(&mut self, cx: &mut Context<Self>) {
+        self.agent_turn_epoch = self.agent_turn_epoch.wrapping_add(1);
         if let Some(handle) = self.agent_run.take() {
             handle.cancel();
         }
@@ -619,12 +682,23 @@ The drawer stays read-only — no file edits."
                             )
                     })
                     .child(if running {
-                        div().child(
-                            Button::new("agent-stop")
-                                .label("Stop")
-                                .xsmall()
-                                .on_click(cx.listener(|this, _, _, cx| this.agent_stop(cx))),
-                        )
+                        let probe_view = view.clone();
+                        div()
+                            .relative()
+                            .when(cfg!(feature = "ui-tests"), {
+                                let probe_view = probe_view.clone();
+                                move |d| {
+                                    d.child(track_probe(probe_view, |this, bounds| {
+                                        this.agent_ui_probe.stop = Some(bounds);
+                                    }))
+                                }
+                            })
+                            .child(
+                                Button::new("agent-stop")
+                                    .label("Stop")
+                                    .xsmall()
+                                    .on_click(cx.listener(|this, _, _, cx| this.agent_stop(cx))),
+                            )
                     } else {
                         let probe_view = view.clone();
                         div()

@@ -3,6 +3,7 @@ use crate::agent::context::ContextScope;
 use std::{
     path::PathBuf,
     sync::{Arc, Mutex, mpsc::Receiver},
+    thread,
 };
 
 type CancelHook = Box<dyn Fn() + Send + Sync>;
@@ -62,7 +63,9 @@ impl AgentRunHandle {
             && let Some(mut child) = guard.take()
         {
             let _ = child.kill();
-            let _ = child.wait();
+            thread::spawn(move || {
+                let _ = child.wait();
+            });
         }
     }
 
