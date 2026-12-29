@@ -1,7 +1,7 @@
-//! Read-only diff agent bottom drawer (CLI backend).
+//! Read-only diff agent bottom drawer (CLI or ACP backend).
 use super::*;
 use difly::agent::{
-    AgentBackend, AgentEvent, AgentRequest, CliBackend, ContextScope, build_context, conflict_mode,
+    ActiveAgentBackend, AgentEvent, AgentRequest, ContextScope, build_context, conflict_mode,
     parse_refs,
 };
 use gpui_kit::component::input::Input;
@@ -22,9 +22,8 @@ impl DiffApp {
     }
 
     pub(super) fn agent_backend_label(&self) -> SharedString {
-        CliBackend::new(self.settings.agent.clone())
-            .command_label()
-            .into()
+        let backend = ActiveAgentBackend::new(&self.settings.agent);
+        format!("{} · {}", backend.kind_label(), backend.command_label()).into()
     }
 
     fn agent_conflict(&self) -> bool {
@@ -87,14 +86,19 @@ you see. No generic praise; cite file:line evidence.",
     }
 
     fn start_agent_turn(&mut self, prompt: String, window: &mut Window, cx: &mut Context<Self>) {
-        let backend = CliBackend::new(self.settings.agent.clone());
+        let backend = ActiveAgentBackend::new(&self.settings.agent);
         if !backend.is_configured() {
             self.agent_inline_help();
             cx.notify();
             return;
         }
         let hunk_cursor = self.session.cursor;
-        let context = match build_context(&mut self.session, self.agent_scope, hunk_cursor) {
+        let context = match build_context(
+            &mut self.session,
+            self.agent_scope,
+            hunk_cursor,
+            Some(&self.blast_radius),
+        ) {
             Ok(context) => context,
             Err(e) => {
                 self.agent_status = format!("Could not build diff context: {e:#}").into();
@@ -184,7 +188,8 @@ you see. No generic praise; cite file:line evidence.",
     fn agent_inline_help(&mut self) {
         let path = self.settings_path.display();
         self.agent_status = format!(
-            "Configure an `agent` CLI in {path} (example: command = [\"claude\", \"-p\"]). \
+            "Configure an `agent` section in {path} (CLI example: backend = \"cli\", \
+command = [\"claude\", \"-p\"]; ACP example: backend = \"acp\", command = [\"opencode\", \"acp\"]). \
 The drawer stays read-only — no file edits."
         )
         .into();
@@ -197,31 +202,65 @@ The drawer stays read-only — no file edits."
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(index) = self.session.files.iter().position(|f| f.path == path) {
+        let relative = path
+            .strip_prefix(&self.session.repo.root)
+            .map(|p| p.to_path_buf())
+            .unwrap_or_else(|_| path.to_path_buf());
+        if let Some(index) = self
+            .session
+            .files
+            .iter()
+            .position(|f| f.path == relative || f.path == path || f.path.ends_with(&relative))
+        {
             self.activate(index, window, cx);
-            if let Some(line) = line
-                && let Some(file) = self.session.file()
-            {
-                let text = file.text();
-                let line_ix = line.saturating_sub(1) as usize;
-                let start = text
-                    .lines()
-                    .take(line_ix)
-                    .map(|l| l.len() + 1)
-                    .sum::<usize>()
-                    .min(text.len());
-                let end = text[start..]
-                    .find('\n')
-                    .map(|n| start + n)
-                    .unwrap_or(text.len());
-                for editor in [self.old.clone(), self.working.clone()] {
-                    editor.update(cx, |s, cx| {
-                        s.set_cursor_position(Position::new(line_ix as u32, 0), window, cx);
-                        s.set_selected_range(start..end, cx);
-                    });
-                }
-            }
+            self.jump_editor_line(line, window, cx);
             cx.notify();
+            return;
+        }
+        let full = self.session.repo.root.join(&relative);
+        if full.is_file()
+            && let Ok(text) = std::fs::read_to_string(&full)
+        {
+            let language = super::language::detect(&relative, &text);
+            self.old.update(cx, |s, cx| {
+                s.set_value(text.clone(), window, cx);
+                s.set_highlighter(language.clone(), cx);
+            });
+            self.working.update(cx, |s, cx| {
+                s.set_value(text, window, cx);
+                s.set_highlighter(language, cx);
+            });
+            self.jump_editor_line(line, window, cx);
+            self.status = format!(
+                "Caller ref: {} (read-only preview — not in this diff)",
+                relative.display()
+            )
+            .into();
+            cx.notify();
+        }
+    }
+
+    fn jump_editor_line(&mut self, line: Option<u32>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(line) = line else {
+            return;
+        };
+        let text = self.working.read(cx).value().to_string();
+        let line_ix = line.saturating_sub(1) as usize;
+        let start = text
+            .lines()
+            .take(line_ix)
+            .map(|l| l.len() + 1)
+            .sum::<usize>()
+            .min(text.len());
+        let end = text[start..]
+            .find('\n')
+            .map(|n| start + n)
+            .unwrap_or(text.len());
+        for editor in [self.old.clone(), self.working.clone()] {
+            editor.update(cx, |s, cx| {
+                s.set_cursor_position(Position::new(line_ix as u32, 0), window, cx);
+                s.set_selected_range(start..end, cx);
+            });
         }
     }
 
@@ -292,6 +331,23 @@ The drawer stays read-only — no file edits."
                         scope,
                         cx,
                     ))
+                    .when(self.blast_radius.caller_count_total > 0, |d| {
+                        d.child(
+                            div()
+                                .text_size(px(10.))
+                                .px_2()
+                                .py_0p5()
+                                .rounded(px(10.))
+                                .bg(cx.theme().background)
+                                .border_1()
+                                .border_color(palette.border)
+                                .text_color(palette.muted)
+                                .child(format!(
+                                    "Context: diff + {} static callers",
+                                    self.blast_radius.caller_count_total
+                                )),
+                        )
+                    })
                     .child(div().flex_1())
                     .child(
                         div()
@@ -303,7 +359,7 @@ The drawer stays read-only — no file edits."
                             .border_1()
                             .border_color(palette.border)
                             .text_color(palette.muted)
-                            .child(format!("CLI · {backend_label}")),
+                            .child(backend_label.clone()),
                     )
                     .child(
                         Button::new("hide-agent")
