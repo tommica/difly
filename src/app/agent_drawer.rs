@@ -141,8 +141,8 @@ you see. No generic praise; cite file:line evidence.",
             trace_open: false,
             refs: vec![],
         });
-        self.agent_scroll_follow = true;
-        self.agent_reply_scroll.scroll_to_top_of_item(turn_index);
+        self.agent_scroll_follow = false;
+        self.scroll_agent_to_turn_start(turn_index);
         cx.notify();
 
         cx.spawn_in(window, async move |this, cx| {
@@ -196,6 +196,22 @@ you see. No generic praise; cite file:line evidence.",
         if self.agent_status == "Streaming…" {
             self.agent_status = "Ready".into();
         }
+        self.agent_scroll_follow = false;
+        self.scroll_agent_to_turn_start(self.agent_turns.len().saturating_sub(1));
+    }
+
+    fn scroll_agent_to_turn_start(&mut self, turn_index: usize) {
+        self.agent_reply_scroll.scroll_to_top_of_item(turn_index);
+    }
+
+    #[cfg(feature = "ui-tests")]
+    pub(super) fn agent_reply_scroll_y(&self) -> Pixels {
+        self.agent_reply_scroll.offset().y
+    }
+
+    #[cfg(feature = "ui-tests")]
+    pub(super) fn agent_transcript_at_top(&self) -> bool {
+        self.agent_reply_scroll.offset().y >= px(-4.)
     }
 
     pub(super) fn agent_stop(&mut self, cx: &mut Context<Self>) {
@@ -655,27 +671,29 @@ fn trace_toggle(
     historical: bool,
 ) -> impl IntoElement {
     let marker = if open { "▾" } else { "▸" };
-    Button::new(if historical {
-        "agent-trace-history"
-    } else {
-        "agent-trace-live"
-    })
-    .label(format!("{marker} {summary}"))
-    .ghost()
-    .xsmall()
-    .text_color(palette.muted)
-    .on_click(move |_, _, cx| {
-        view.update(cx, |this, cx| {
-            if historical {
-                if let Some(turn) = this.agent_turns.last_mut() {
-                    turn.trace_open = !turn.trace_open;
+    div().w_full().flex().justify_start().child(
+        Button::new(if historical {
+            "agent-trace-history"
+        } else {
+            "agent-trace-live"
+        })
+        .label(format!("{marker} {summary}"))
+        .ghost()
+        .xsmall()
+        .text_color(palette.muted)
+        .on_click(move |_, _, cx| {
+            view.update(cx, |this, cx| {
+                if historical {
+                    if let Some(turn) = this.agent_turns.last_mut() {
+                        turn.trace_open = !turn.trace_open;
+                    }
+                } else {
+                    this.agent_trace_open = !this.agent_trace_open;
                 }
-            } else {
-                this.agent_trace_open = !this.agent_trace_open;
-            }
-            cx.notify();
-        });
-    })
+                cx.notify();
+            });
+        }),
+    )
 }
 
 fn ref_chips(

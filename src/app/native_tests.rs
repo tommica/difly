@@ -96,6 +96,8 @@ pub fn run() {
                 assert_eq!(this.working.read(cx).value().as_ref(), "External edit\n");
             })).unwrap();
             println!("Native UI workflow passed: partial commit, amend draft, revert undo, unified review, external-edit protection and reload.");
+            super::agent_drawer_tests::run(handle, view.clone(), &temp, cx).await;
+            println!("Agent drawer smoke passed: mock agent, scroll top, wheel scroll, ref jump, second turn.");
             cx.update(|cx| cx.quit());
         }).detach();
     });

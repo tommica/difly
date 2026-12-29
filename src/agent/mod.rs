@@ -6,8 +6,8 @@ pub mod markdown;
 mod program;
 pub mod refs;
 mod runtime;
-#[cfg(test)]
-mod test_sync;
+#[cfg(any(test, feature = "ui-tests"))]
+pub mod test_sync;
 
 pub use acp::AcpBackend;
 pub use backend::{AgentBackend, AgentEvent, AgentRequest, AgentRunHandle};

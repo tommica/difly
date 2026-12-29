@@ -22,6 +22,6 @@ fn demo() {
 }
 ```
 
-[`foo/program.js:3`](difly-ref:foo/program.js:3) should also navigate when linked.
+`foo/program.js:3` should also navigate when linked.
 """
 )

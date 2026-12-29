@@ -1,4 +1,6 @@
 mod agent_drawer;
+#[cfg(feature = "ui-tests")]
+mod agent_drawer_tests;
 mod blast_radius_ui;
 mod file_tree;
 mod indentation;

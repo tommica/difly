@@ -11,8 +11,8 @@ pub(crate) fn subprocess_test_lock() -> std::sync::MutexGuard<'static, ()> {
 }
 
 /// argv prefix + script path for cross-platform Python mock agents in tests.
-#[cfg(test)]
-pub(crate) fn mock_interpreter_command(script: &Path) -> Vec<String> {
+#[cfg(any(test, feature = "ui-tests"))]
+pub fn mock_interpreter_command(script: &Path) -> Vec<String> {
     let script = script.to_string_lossy().into_owned();
     let candidates: &[&[&str]] = if cfg!(windows) {
         &[&["py", "-3"], &["python"], &["python3"]]
