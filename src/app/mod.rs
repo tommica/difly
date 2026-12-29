@@ -1,3 +1,5 @@
+mod agent_drawer;
+mod blast_radius_ui;
 mod file_tree;
 mod indentation;
 mod language;
@@ -18,7 +20,6 @@ use gpui_kit::component::{
         OverviewRulerDecorationCollection, Position, TabSize, TextDecorationCollection,
     },
     list::ListItem,
-    resizable::{h_resizable, resizable_panel},
     tree::{TreeState, tree},
 };
 use gpui_kit::{prelude::*, *};
@@ -32,7 +33,8 @@ gpui_kit::actions!(
         ToggleTreeInclusion,
         Commit,
         OpenRepository,
-        Quit
+        Quit,
+        ToggleAgent
     ]
 );
 
@@ -62,6 +64,18 @@ pub struct DiffApp {
     save_failed: bool,
     linked_scroll: bool,
     scroll_sync: presentation::ScrollSync,
+    agent_open: bool,
+    agent_scope: difly::agent::ContextScope,
+    agent_input: Entity<gpui_kit::component::input::InputState>,
+    agent_turns: Vec<agent_drawer::AgentTurn>,
+    agent_streaming: String,
+    agent_traces: Vec<String>,
+    agent_trace_open: bool,
+    agent_running: bool,
+    agent_status: SharedString,
+    agent_run: Option<difly::agent::AgentRunHandle>,
+    blast_radius: difly::blast_radius::BlastRadiusReport,
+    blast_popover_open: bool,
 }
 impl DiffApp {
     pub fn new(
@@ -154,6 +168,27 @@ impl DiffApp {
         }
         let (items, tree_members) = file_tree::build(&session.files, settings.group_folders, "");
         let tree = cx.new(|cx| TreeState::new(cx).items(items));
+        let agent_input = cx.new(|cx| {
+            gpui_kit::component::input::InputState::new(window, cx)
+                .placeholder("Ask about this diff…")
+        });
+        subscriptions.push(cx.subscribe_in(
+            &agent_input,
+            window,
+            |this, input, event: &InputEvent, window, cx| {
+                if matches!(
+                    event,
+                    InputEvent::PressEnter {
+                        secondary: false,
+                        ..
+                    }
+                ) && !this.agent_running
+                {
+                    let prompt = input.read(cx).value().to_string();
+                    this.agent_send_prompt(prompt, window, cx);
+                }
+            },
+        ));
         subscriptions.push(cx.observe_in(&tree, window, |this, state, window, cx| {
             let id = state
                 .read(cx)
@@ -194,7 +229,20 @@ impl DiffApp {
             save_failed: false,
             linked_scroll: true,
             scroll_sync: presentation::ScrollSync::default(),
+            agent_open: false,
+            agent_scope: difly::agent::ContextScope::File,
+            agent_input,
+            agent_turns: vec![],
+            agent_streaming: String::new(),
+            agent_traces: vec![],
+            agent_trace_open: false,
+            agent_running: false,
+            agent_status: "Ask about the diff — read-only, no file edits.".into(),
+            agent_run: None,
+            blast_radius: difly::blast_radius::BlastRadiusReport::default(),
+            blast_popover_open: false,
         };
+        app.refresh_blast_radius();
         if !app.session.files.is_empty() {
             app.activate(0, window, cx);
             app.working.update(cx, |s, cx| s.focus(window, cx));
@@ -471,5 +519,14 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new(commit, Commit, Some("DiflyDiff")),
         KeyBinding::new(open, OpenRepository, Some("DiflyDiff")),
         KeyBinding::new(redo, gpui_kit::component::input::Redo, Some("Input")),
+        KeyBinding::new(
+            if cfg!(target_os = "macos") {
+                "cmd-shift-a"
+            } else {
+                "ctrl-shift-a"
+            },
+            ToggleAgent,
+            Some("DiflyDiff"),
+        ),
     ]);
 }

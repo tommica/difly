@@ -7,6 +7,45 @@ use std::{
     path::{Path, PathBuf},
 };
 
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, Default, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentBackendKind {
+    #[default]
+    Cli,
+    Acp,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AgentSettings {
+    /// Whether prompts go to a plain CLI (`cli`) or an ACP stdio agent (`acp`).
+    pub backend: AgentBackendKind,
+    /// External agent command, e.g. `["claude", "-p"]`, `["opencode", "run"]`, or
+    /// `["opencode", "acp"]` when `backend` is `acp`.
+    pub command: Vec<String>,
+    pub prompt_via: PromptDelivery,
+    pub extra_env: BTreeMap<String, String>,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, Default, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum PromptDelivery {
+    #[default]
+    Stdin,
+    FinalArg,
+}
+
+impl Default for AgentSettings {
+    fn default() -> Self {
+        Self {
+            backend: AgentBackendKind::Cli,
+            command: vec![],
+            prompt_via: PromptDelivery::Stdin,
+            extra_env: BTreeMap::new(),
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -14,6 +53,7 @@ pub struct Settings {
     pub group_folders: bool,
     pub soft_wrap: bool,
     pub drafts: BTreeMap<PathBuf, String>,
+    pub agent: AgentSettings,
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -22,6 +62,7 @@ impl Default for Settings {
             group_folders: true,
             soft_wrap: true,
             drafts: BTreeMap::new(),
+            agent: AgentSettings::default(),
         }
     }
 }
@@ -94,5 +135,36 @@ mod tests {
     fn older_settings_with_missing_fields_keep_new_defaults() {
         let settings: Settings = serde_json::from_str(r#"{"dark":true}"#).unwrap();
         assert!(settings.dark && settings.soft_wrap && settings.group_folders);
+        assert!(settings.agent.command.is_empty());
+    }
+
+    #[test]
+    fn agent_settings_round_trip_and_backward_compatible() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let mut settings = Settings::load(&path).unwrap();
+        settings.agent.command = vec!["echo".into(), "agent".into()];
+        settings.agent.prompt_via = PromptDelivery::FinalArg;
+        settings.agent.extra_env.insert("FOO".into(), "bar".into());
+        settings.save(&path).unwrap();
+        let loaded = Settings::load(&path).unwrap();
+        assert_eq!(loaded.agent.command, ["echo", "agent"]);
+        assert_eq!(loaded.agent.prompt_via, PromptDelivery::FinalArg);
+        assert_eq!(
+            loaded.agent.extra_env.get("FOO").map(String::as_str),
+            Some("bar")
+        );
+        let legacy: Settings = serde_json::from_str(r#"{"dark":false,"soft_wrap":true}"#).unwrap();
+        assert!(legacy.agent.command.is_empty());
+        assert_eq!(legacy.agent.backend, AgentBackendKind::Cli);
+    }
+
+    #[test]
+    fn agent_acp_backend_round_trip() {
+        let settings: Settings =
+            serde_json::from_str(r#"{"agent":{"backend":"acp","command":["opencode","acp"]}}"#)
+                .unwrap();
+        assert_eq!(settings.agent.backend, AgentBackendKind::Acp);
+        assert_eq!(settings.agent.command, ["opencode", "acp"]);
     }
 }
