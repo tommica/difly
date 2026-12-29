@@ -185,6 +185,17 @@ impl DiffApp {
                                                 .child(format!("−{removed}")),
                                         ),
                                 )
+                            })
+                            .when(!entry.is_folder(), |row| {
+                                if let Some(file) = file {
+                                    if let Some(badge) = this.caller_badge(&file.path, palette) {
+                                        row.child(badge)
+                                    } else {
+                                        row
+                                    }
+                                } else {
+                                    row
+                                }
                             }),
                     )
             })
@@ -640,6 +651,7 @@ impl Render for DiffApp {
             .border_b_1()
             .border_color(palette.border)
             .child(title)
+            .child(self.blast_radius_pill(palette, cx))
             .child(div().flex_1())
             .child(
                 Button::new("revert-file")
