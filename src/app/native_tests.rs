@@ -28,9 +28,11 @@ pub fn run() {
         git(&["config", key, value]);
     }
     fs::write(temp.path().join("code.rs"), "one\nkeep\nthree\n").unwrap();
+    fs::write(temp.path().join("notes.txt"), "notes line\n").unwrap();
     git(&["add", "."]);
     git(&["commit", "-qm", "Initial"]);
     fs::write(temp.path().join("code.rs"), "ONE\nkeep\nTHREE\n").unwrap();
+    fs::write(temp.path().join("notes.txt"), "updated notes\n").unwrap();
     let session = Session::open(temp.path()).unwrap();
     let config = temp.path().join("config/settings.json");
     gpui_kit::application().with_assets(gpui_kit::assets::Assets).run(move |cx| {
@@ -38,7 +40,9 @@ pub fn run() {
         Theme::change(ThemeMode::Light, None, cx);
         super::bind_keys(cx);
         let (handle, view) = gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
-            cx.new(|cx| DiffApp::new(session, difly::settings::Settings::defaults(), config.clone(), window, cx))
+            cx.new(|cx| {
+                DiffApp::new(session, difly::settings::Settings::defaults(), config.clone(), window, cx)
+            })
         }).unwrap();
         cx.activate(true);
         cx.spawn(async move |cx| {
@@ -96,6 +100,8 @@ pub fn run() {
                 assert_eq!(this.working.read(cx).value().as_ref(), "External edit\n");
             })).unwrap();
             println!("Native UI workflow passed: partial commit, amend draft, revert undo, unified review, external-edit protection and reload.");
+            super::agent_drawer_tests::run(handle, view.clone(), &temp, cx).await;
+            println!("Agent drawer smoke passed: mock agent, scroll top, wheel scroll, ref jump, second turn.");
             cx.update(|cx| cx.quit());
         }).detach();
     });

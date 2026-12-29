@@ -30,6 +30,7 @@ Hard rules:
 - Answer from the diff context only; if evidence is missing, say so plainly.
 - Prefer comprehension and evidence over generic praise. Cite exact `path/to/file:line` \
 references and hunk numbers so the user can verify every claim in the diff.
+- Keep answers short: lead with a one-sentence summary, then a few bullet points.
 ";
 
 pub fn build_context(

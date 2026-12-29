@@ -1,15 +1,62 @@
 //! Read-only diff agent bottom drawer (CLI or ACP backend).
 use super::*;
+#[cfg(feature = "ui-tests")]
+use std::collections::HashMap;
+
+pub(crate) fn track_probe<F>(probe_view: Entity<DiffApp>, write: F) -> impl IntoElement
+where
+    F: Fn(&mut DiffApp, Bounds<Pixels>) + Clone + 'static,
+{
+    #[cfg(feature = "ui-tests")]
+    {
+        canvas(
+            move |bounds, window, cx| {
+                let write = write.clone();
+                let probe_view = probe_view.clone();
+                window.defer(cx, move |_, cx| {
+                    probe_view.update(cx, |this, cx| {
+                        write(this, bounds);
+                        cx.notify();
+                    });
+                });
+            },
+            |_, _, _, _| (),
+        )
+        .absolute()
+        .size_full()
+        .top_0()
+        .left_0()
+    }
+    #[cfg(not(feature = "ui-tests"))]
+    {
+        let _ = (probe_view, write);
+        div()
+    }
+}
+
+#[derive(Default)]
+pub(super) struct AgentUiProbe {
+    pub scroll: Option<Bounds<Pixels>>,
+    pub markdown: HashMap<u32, Bounds<Pixels>>,
+    pub ref_chips: HashMap<u32, Bounds<Pixels>>,
+    pub prompt: Option<Bounds<Pixels>>,
+    pub send: Option<Bounds<Pixels>>,
+    pub tree_files: HashMap<String, Bounds<Pixels>>,
+}
 use difly::agent::{
-    ActiveAgentBackend, AgentEvent, AgentRequest, ContextScope, build_context, conflict_mode,
-    parse_refs,
+    ActiveAgentBackend, AgentEvent, AgentRequest, ContextScope, DIFLY_REF_SCHEME, build_context,
+    conflict_mode, linkify_file_refs, parse_refs,
 };
+use gpui_kit::StatefulInteractiveElement as _;
+use gpui_kit::base::text::{TextView, TextViewState, TextViewStyle};
 use gpui_kit::component::input::Input;
+use std::{path::PathBuf, sync::Arc};
 
 #[derive(Clone, Debug)]
 pub(super) struct AgentTurn {
     pub user: String,
     pub reply: String,
+    pub reply_view: Entity<TextViewState>,
     pub traces: Vec<String>,
     pub trace_open: bool,
     pub refs: Vec<difly::agent::FileRef>,
@@ -127,13 +174,18 @@ you see. No generic praise; cite file:line evidence.",
         self.agent_traces.clear();
         self.agent_trace_open = false;
         self.agent_run = Some(handle);
+        let reply_view = cx.new(|cx| TextViewState::markdown("", cx));
+        let turn_index = self.agent_turns.len();
         self.agent_turns.push(AgentTurn {
             user: prompt,
             reply: String::new(),
+            reply_view,
             traces: vec![],
             trace_open: false,
             refs: vec![],
         });
+        self.agent_scroll_follow = false;
+        self.agent_scroll_turn_pending = Some(turn_index);
         cx.notify();
 
         cx.spawn_in(window, async move |this, cx| {
@@ -141,7 +193,17 @@ you see. No generic praise; cite file:line evidence.",
                 let finished = matches!(event, AgentEvent::Finished);
                 let _ = this.update_in(cx, |this, _, cx| {
                     match event {
-                        AgentEvent::TextDelta(delta) => this.agent_streaming.push_str(&delta),
+                        AgentEvent::TextDelta(delta) => {
+                            this.agent_streaming.push_str(&delta);
+                            if let Some(turn) = this.agent_turns.last() {
+                                let view = turn.reply_view.clone();
+                                let delta = delta.clone();
+                                view.update(cx, |state, cx| state.push_str(&delta, cx));
+                            }
+                            if this.agent_scroll_follow {
+                                this.agent_reply_scroll.scroll_to_bottom();
+                            }
+                        }
                         AgentEvent::Trace(line) => this.agent_traces.push(line),
                         AgentEvent::Error(message) => {
                             this.agent_status = message.into();
@@ -155,34 +217,57 @@ you see. No generic praise; cite file:line evidence.",
                 }
             }
             let _ = this.update_in(cx, |this, _, cx| {
-                this.finish_agent_turn();
+                this.finish_agent_turn(cx);
                 cx.notify();
             });
         })
         .detach();
     }
 
-    fn finish_agent_turn(&mut self) {
+    fn finish_agent_turn(&mut self, cx: &mut Context<Self>) {
         self.agent_running = false;
         self.agent_run = None;
+        let paths = self.agent_session_paths();
         if let Some(turn) = self.agent_turns.last_mut() {
             turn.reply = std::mem::take(&mut self.agent_streaming);
             turn.traces = std::mem::take(&mut self.agent_traces);
-            let paths: Vec<_> = self.session.files.iter().map(|f| f.path.clone()).collect();
             turn.refs = parse_refs(&turn.reply, &paths);
+            let linked = linkify_file_refs(&turn.reply, &paths);
+            let reply_view = turn.reply_view.clone();
+            reply_view.update(cx, |state, cx| state.set_text(&linked, cx));
         }
         if self.agent_status == "Streaming…" {
             self.agent_status = "Ready".into();
         }
+        self.agent_scroll_follow = false;
+        self.agent_scroll_turn_pending = Some(self.agent_turns.len().saturating_sub(1));
+    }
+
+    #[cfg(feature = "ui-tests")]
+    pub(super) fn agent_reply_scroll_y(&self) -> Pixels {
+        self.agent_reply_scroll.offset().y
+    }
+
+    #[cfg(feature = "ui-tests")]
+    pub(super) fn agent_turn_top_aligned(&self, turn_index: usize, scroll_top: Pixels) -> bool {
+        let Some(turn_bounds) = self.agent_reply_scroll.bounds_for_item(turn_index) else {
+            return false;
+        };
+        let visible_top = turn_bounds.origin.y + self.agent_reply_scroll.offset().y;
+        (visible_top - scroll_top).abs() <= px(12.)
     }
 
     pub(super) fn agent_stop(&mut self, cx: &mut Context<Self>) {
         if let Some(handle) = self.agent_run.take() {
             handle.cancel();
         }
-        self.finish_agent_turn();
+        self.finish_agent_turn(cx);
         self.agent_status = "Stopped".into();
         cx.notify();
+    }
+
+    fn agent_session_paths(&self) -> Vec<PathBuf> {
+        self.session.files.iter().map(|f| f.path.clone()).collect()
     }
 
     fn agent_inline_help(&mut self) {
@@ -279,9 +364,10 @@ The drawer stays read-only — no file edits."
         let view = cx.entity();
         let quick = self.agent_quick_prompts();
         let backend_label = self.agent_backend_label();
-        let turns = self.agent_turns.clone();
-        let streaming = self.agent_streaming.clone();
+        let turns = &self.agent_turns;
         let traces = self.agent_traces.clone();
+        let reply_scroll = self.agent_reply_scroll.clone();
+        let scroll_entity = view.clone();
         let trace_open = self.agent_trace_open;
         let running = self.agent_running;
 
@@ -294,6 +380,7 @@ The drawer stays read-only — no file edits."
             .border_color(palette.border)
             .child(
                 div()
+                    .flex_shrink_0()
                     .flex()
                     .items_center()
                     .gap_2()
@@ -371,15 +458,25 @@ The drawer stays read-only — no file edits."
             )
             .child({
                 let mut col = div()
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_hidden()
+                    .id("agent-reply-scroll")
+                    .size_full()
+                    .overflow_y_scroll()
+                    .track_scroll(&reply_scroll)
+                    .on_scroll({
+                        let reply_scroll = reply_scroll.clone();
+                        move |_, _, cx| {
+                            scroll_entity.update(cx, |this, cx| {
+                                this.agent_scroll_follow = agent_scroll_is_at_bottom(&reply_scroll);
+                                cx.notify();
+                            });
+                        }
+                    })
                     .px_3()
                     .py_2()
                     .flex()
                     .flex_col()
                     .gap_3();
-                if turns.is_empty() && streaming.is_empty() && !running {
+                if turns.is_empty() && !running {
                     col = col.child(
                         div()
                             .text_size(px(11.))
@@ -387,9 +484,11 @@ The drawer stays read-only — no file edits."
                             .child(self.agent_status.clone()),
                     );
                 }
-                for turn in &turns {
+                for (i, turn) in turns.iter().enumerate() {
+                    let turn_view = view.clone();
                     col = col.child(
                         div()
+                            .id(("agent-turn", i as u32))
                             .flex()
                             .flex_col()
                             .gap_1()
@@ -399,14 +498,20 @@ The drawer stays read-only — no file edits."
                                     .text_color(palette.muted)
                                     .child("You"),
                             )
-                            .child(div().child(turn.user.clone()))
+                            .child(div().text_size(px(12.)).child(turn.user.clone()))
                             .child(
                                 div()
                                     .text_size(px(11.))
                                     .text_color(palette.muted)
                                     .child("Agent"),
                             )
-                            .child(div().child(turn.reply.clone()))
+                            .child(agent_markdown_view(
+                                i as u32,
+                                &turn.reply_view,
+                                palette,
+                                turn_view,
+                                cx,
+                            ))
                             .when(!turn.traces.is_empty(), |d| {
                                 d.child(trace_toggle(
                                     view.clone(),
@@ -429,9 +534,6 @@ The drawer stays read-only — no file edits."
                             }),
                     );
                 }
-                if running && !streaming.is_empty() {
-                    col = col.child(div().child(streaming.clone()));
-                }
                 if running && !traces.is_empty() {
                     col = col.child(trace_toggle(
                         view.clone(),
@@ -449,53 +551,191 @@ The drawer stays read-only — no file edits."
                         );
                     }
                 }
-                col
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .when(cfg!(feature = "ui-tests"), {
+                        let probe_view = view.clone();
+                        move |d| {
+                            d.child(track_probe(probe_view, |this, bounds| {
+                                this.agent_ui_probe.scroll = Some(bounds);
+                            }))
+                        }
+                    })
+                    .child(col)
             })
-            .child(div().flex().flex_wrap().gap_1().px_3().pb_1().children(
-                quick.into_iter().enumerate().map(|(i, (label, prompt))| {
-                    let view = view.clone();
-                    let prompt = prompt.to_string();
-                    Button::new(("agent-quick", i as u32))
-                        .label(label)
-                        .xsmall()
-                        .ghost()
-                        .disabled(running)
-                        .on_click(move |_, window, cx| {
-                            view.update(cx, |this, cx| {
-                                this.agent_send_prompt(prompt.clone(), window, cx);
-                            });
-                        })
-                }),
-            ))
             .child(
                 div()
+                    .flex_shrink_0()
+                    .flex()
+                    .flex_wrap()
+                    .gap_1()
+                    .px_3()
+                    .pb_1()
+                    .children(quick.into_iter().enumerate().map(|(i, (label, prompt))| {
+                        let view = view.clone();
+                        let prompt = prompt.to_string();
+                        Button::new(("agent-quick", i as u32))
+                            .label(label)
+                            .xsmall()
+                            .ghost()
+                            .disabled(running)
+                            .on_click(move |_, window, cx| {
+                                view.update(cx, |this, cx| {
+                                    this.agent_send_prompt(prompt.clone(), window, cx);
+                                });
+                            })
+                    })),
+            )
+            .child(
+                div()
+                    .flex_shrink_0()
                     .flex()
                     .items_center()
                     .gap_2()
                     .p_3()
                     .border_t_1()
                     .border_color(palette.border)
-                    .child(
-                        Input::new(&self.agent_input)
-                            .w_full()
-                            .small()
-                            .disabled(running),
-                    )
+                    .child({
+                        let probe_view = view.clone();
+                        div()
+                            .relative()
+                            .id("agent-prompt")
+                            .flex_1()
+                            .when(cfg!(feature = "ui-tests"), {
+                                let probe_view = probe_view.clone();
+                                move |d| {
+                                    d.child(track_probe(probe_view, |this, bounds| {
+                                        this.agent_ui_probe.prompt = Some(bounds);
+                                    }))
+                                }
+                            })
+                            .child(
+                                Input::new(&self.agent_input)
+                                    .w_full()
+                                    .small()
+                                    .disabled(running),
+                            )
+                    })
                     .child(if running {
-                        Button::new("agent-stop")
-                            .label("Stop")
-                            .xsmall()
-                            .on_click(cx.listener(|this, _, _, cx| this.agent_stop(cx)))
+                        div().child(
+                            Button::new("agent-stop")
+                                .label("Stop")
+                                .xsmall()
+                                .on_click(cx.listener(|this, _, _, cx| this.agent_stop(cx))),
+                        )
                     } else {
-                        Button::new("agent-send")
-                            .label("Send")
-                            .xsmall()
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                let prompt = this.agent_input.read(cx).value().to_string();
-                                this.agent_send_prompt(prompt, window, cx);
-                            }))
+                        let probe_view = view.clone();
+                        div()
+                            .relative()
+                            .when(cfg!(feature = "ui-tests"), {
+                                let probe_view = probe_view.clone();
+                                move |d| {
+                                    d.child(track_probe(probe_view, |this, bounds| {
+                                        this.agent_ui_probe.send = Some(bounds);
+                                    }))
+                                }
+                            })
+                            .child(Button::new("agent-send").label("Send").xsmall().on_click(
+                                cx.listener(|this, _, window, cx| {
+                                    let prompt = this.agent_input.read(cx).value().to_string();
+                                    this.agent_send_prompt(prompt, window, cx);
+                                }),
+                            ))
                     }),
             )
+    }
+}
+
+fn agent_scroll_is_at_bottom(scroll: &ScrollHandle) -> bool {
+    let offset = scroll.offset().y;
+    let max = scroll.max_offset().y;
+    if max >= px(0.) {
+        return true;
+    }
+    (offset - max).abs() <= px(28.)
+}
+
+fn compact_agent_text_style(
+    cx: &mut Context<DiffApp>,
+    palette: super::view::Palette,
+) -> TextViewStyle {
+    let theme = cx.theme();
+    let code_bg = theme.accent.opacity(0.35);
+    TextViewStyle::default()
+        .with_foreground(theme.foreground)
+        .with_muted_foreground(palette.muted)
+        .with_link(theme.primary)
+        .with_code_background(code_bg)
+        .with_border(palette.border)
+        .with_paragraph_gap(rems(0.35))
+        .with_dark(matches!(theme.mode, gpui_kit::component::ThemeMode::Dark))
+        .with_heading(|level| {
+            StyleRefinement::default()
+                .text_size(px(11.5 + (3_u8.saturating_sub(level.min(3))) as f32))
+                .font_weight(FontWeight::SEMIBOLD)
+        })
+        .with_inline_code_style(
+            StyleRefinement::default()
+                .text_size(px(11.))
+                .font_family(theme.mono_font_family.clone()),
+        )
+        .with_inline_code(gpui::HighlightStyle {
+            background_color: Some(code_bg),
+            ..Default::default()
+        })
+}
+
+fn agent_markdown_view(
+    turn_index: u32,
+    state: &Entity<TextViewState>,
+    palette: super::view::Palette,
+    view: Entity<DiffApp>,
+    cx: &mut Context<DiffApp>,
+) -> impl IntoElement {
+    let style = compact_agent_text_style(cx, palette);
+    let probe_view = view.clone();
+    div()
+        .relative()
+        .id(("agent-markdown", turn_index))
+        .when(cfg!(feature = "ui-tests"), {
+            let probe_view = probe_view.clone();
+            move |d| {
+                d.child(track_probe(probe_view, {
+                    let turn_index = turn_index;
+                    move |this, bounds| {
+                        this.agent_ui_probe.markdown.insert(turn_index, bounds);
+                    }
+                }))
+            }
+        })
+        .child(
+            TextView::new(state)
+                .selectable(true)
+                .style(style)
+                .text_size(px(12.))
+                .image_source(|_| gpui::ImageSource::Custom(Arc::new(|_, _| None)))
+                .on_link_click({
+                    let view = view.clone();
+                    move |url, _, window, cx| {
+                        if let Some((path, line)) = parse_difly_ref(url.as_ref()) {
+                            view.update(cx, |this, cx| {
+                                this.agent_jump_ref(&path, line, window, cx);
+                            });
+                        }
+                    }
+                }),
+        )
+}
+
+fn parse_difly_ref(url: &str) -> Option<(PathBuf, Option<u32>)> {
+    let rest = url.strip_prefix(DIFLY_REF_SCHEME)?;
+    match rest.rsplit_once(':') {
+        Some((path, line)) if line.chars().all(|c| c.is_ascii_digit()) && !path.is_empty() => {
+            Some((PathBuf::from(path), line.parse().ok()))
+        }
+        _ => Some((PathBuf::from(rest), None)),
     }
 }
 
@@ -529,27 +769,29 @@ fn trace_toggle(
     historical: bool,
 ) -> impl IntoElement {
     let marker = if open { "▾" } else { "▸" };
-    Button::new(if historical {
-        "agent-trace-history"
-    } else {
-        "agent-trace-live"
-    })
-    .label(format!("{marker} {summary}"))
-    .ghost()
-    .xsmall()
-    .text_color(palette.muted)
-    .on_click(move |_, _, cx| {
-        view.update(cx, |this, cx| {
-            if historical {
-                if let Some(turn) = this.agent_turns.last_mut() {
-                    turn.trace_open = !turn.trace_open;
+    div().w_full().flex().justify_start().child(
+        Button::new(if historical {
+            "agent-trace-history"
+        } else {
+            "agent-trace-live"
+        })
+        .label(format!("{marker} {summary}"))
+        .ghost()
+        .xsmall()
+        .text_color(palette.muted)
+        .on_click(move |_, _, cx| {
+            view.update(cx, |this, cx| {
+                if historical {
+                    if let Some(turn) = this.agent_turns.last_mut() {
+                        turn.trace_open = !turn.trace_open;
+                    }
+                } else {
+                    this.agent_trace_open = !this.agent_trace_open;
                 }
-            } else {
-                this.agent_trace_open = !this.agent_trace_open;
-            }
-            cx.notify();
-        });
-    })
+                cx.notify();
+            });
+        }),
+    )
 }
 
 fn ref_chips(
@@ -567,16 +809,33 @@ fn ref_chips(
             let line = reference.line;
             let view = view.clone();
             let label = reference.label.clone();
-            Button::new(("agent-ref", i as u32))
-                .label(label)
-                .xsmall()
-                .ghost()
-                .border_1()
-                .border_color(palette.border)
-                .on_click(move |_, window, cx| {
-                    view.update(cx, |this, cx| {
-                        this.agent_jump_ref(&path, line, window, cx);
-                    });
+            let chip_index = i as u32;
+            let probe_view = view.clone();
+            div()
+                .relative()
+                .when(cfg!(feature = "ui-tests"), {
+                    let probe_view = probe_view.clone();
+                    move |d| {
+                        d.child(track_probe(probe_view, {
+                            let chip_index = chip_index;
+                            move |this, bounds| {
+                                this.agent_ui_probe.ref_chips.insert(chip_index, bounds);
+                            }
+                        }))
+                    }
                 })
+                .child(
+                    Button::new(("agent-ref", chip_index))
+                        .label(label)
+                        .xsmall()
+                        .ghost()
+                        .border_1()
+                        .border_color(palette.border)
+                        .on_click(move |_, window, cx| {
+                            view.update(cx, |this, cx| {
+                                this.agent_jump_ref(&path, line, window, cx);
+                            });
+                        }),
+                )
         }))
 }
