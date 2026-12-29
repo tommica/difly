@@ -2,9 +2,8 @@
 use super::DiffApp;
 use gpui_kit::base::TextSelection;
 use gpui_kit::{
-    App, ClipboardItem, Entity, Keystroke, Modifiers, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, Pixels, PlatformInput, Point, ScrollDelta, ScrollEvent, Window,
-    point, px,
+    App, ClipboardItem, Entity, Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, Pixels, PlatformInput, Point, ScrollDelta, ScrollEvent, Window, point, px,
 };
 
 pub(super) fn render(window: &mut Window, cx: &mut App) {

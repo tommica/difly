@@ -718,8 +718,8 @@ fn agent_markdown_view(
                 .image_source(|_| gpui::ImageSource::Custom(Arc::new(|_, _| None)))
                 .on_link_click({
                     let view = view.clone();
-                move |url, _, window, cx| {
-                    if let Some((path, line)) = parse_difly_ref(url.as_ref()) {
+                    move |url, _, window, cx| {
+                        if let Some((path, line)) = parse_difly_ref(url.as_ref()) {
                             view.update(cx, |this, cx| {
                                 this.agent_jump_ref(&path, line, window, cx);
                             });
